@@ -156,3 +156,80 @@ def test_a_usage_limit_without_a_time_says_to_try_again_when_it_resets(tmp_path)
 def test_any_other_failure_keeps_the_generic_summary(tmp_path):
     exc = _limit(tmp_path, OLLAMA_CAUSE)
     assert exc.summary == 'The selected model could not complete the request.' and not exc.usage_limit and exc.reset_at is None
+
+
+# --- TASK-416: a provider at its usage limit hands the run to the other cloud provider ----------
+
+CLAUDE_LIMIT = 'Claude AI usage limit reached. Your limit will reset at 7pm.'
+
+
+def _switch(tmp_path, provider, answers, which=lambda name: f'/usr/bin/{name}', image_path=None):
+    """answers: CLI name ('codex'/'claude') -> 'limit', 'fail' or 'ok'. Returns (result or error, CLIs run)."""
+    runs = []
+
+    def fake_run(command, cancelled=None, **kwargs):
+        cli = 'claude' if 'claude' in command[0] else 'codex'
+        runs.append((cli, command[command.index('--model') + 1]))
+        answer = answers[cli]
+        if answer == 'ok':
+            if cli == 'codex':
+                (tmp_path / 'model-result.json').write_text('{"by": "codex"}', encoding='utf-8')
+            return type('R', (), {'returncode': 0, 'stdout': '{"structured_output": {"by": "claude"}}', 'stderr': ''})()
+        out = {'limit': CODEX_LIMIT if cli == 'codex' else CLAUDE_LIMIT, 'fail': OLLAMA_CAUSE}[answer]
+        return type('R', (), {'returncode': 1, 'stdout': out, 'stderr': ''})()
+
+    with patch('jobradar.services.cv_generator.shutil.which', side_effect=which), \
+         patch('jobradar.services.cv_generator._run_command', side_effect=fake_run):
+        try:
+            return cv_generator.run_structured_model('a prompt', {'type': 'object'}, provider, 'gpt-6.1' if provider == 'openai' else 'sonnet',
+                                                     workdir=tmp_path, image_path=image_path), runs
+        except RecoverableGenerationError as exc:
+            return exc, runs
+
+
+def test_a_codex_limit_reruns_on_claude(tmp_path):
+    result, runs = _switch(tmp_path, 'openai', {'codex': 'limit', 'claude': 'ok'})
+    assert result == {'by': 'claude'} and runs == [('codex', 'gpt-6.1'), ('claude', 'opus')]
+
+
+def test_a_claude_limit_reruns_on_codex(tmp_path):
+    result, runs = _switch(tmp_path, 'anthropic', {'codex': 'ok', 'claude': 'limit'})
+    assert result == {'by': 'codex'} and runs == [('claude', 'sonnet'), ('codex', cv_generator.CV_DEFAULT_MODEL[1])]
+
+
+def test_both_limited_keeps_the_first_limit_and_its_reset(tmp_path):
+    exc, runs = _switch(tmp_path, 'openai', {'codex': 'limit', 'claude': 'limit'})
+    assert exc.summary.startswith('Codex limit reached') and exc.usage_limit and exc.reset_at and len(runs) == 2
+
+
+def test_no_other_cli_keeps_the_limit_without_a_second_run(tmp_path):
+    exc, runs = _switch(tmp_path, 'openai', {'codex': 'limit', 'claude': 'ok'},
+                        which=lambda name: f'/usr/bin/{name}' if 'codex' in name else None)
+    assert exc.summary.startswith('Codex limit reached') and len(runs) == 1
+
+
+def test_a_failure_that_is_not_a_limit_never_switches(tmp_path):
+    exc, runs = _switch(tmp_path, 'openai', {'codex': 'fail', 'claude': 'ok'})
+    assert not exc.usage_limit and len(runs) == 1
+
+
+def test_a_run_with_an_image_stays_on_codex(tmp_path):
+    image = tmp_path / 'fix.png'
+    image.write_bytes(b'png')
+    exc, runs = _switch(tmp_path, 'openai', {'codex': 'limit', 'claude': 'ok'}, image_path=image)
+    assert exc.usage_limit and runs == [('codex', 'gpt-6.1')]
+
+
+def test_a_local_provider_limit_never_switches(tmp_path):
+    def limited(*args, **kwargs):
+        raise OSError('HTTP 429 Too Many Requests')
+    with patch('jobradar.services.cv_generator._post_local_json', side_effect=limited), \
+         patch('jobradar.services.cv_generator._run_command') as cli, pytest.raises(RecoverableGenerationError):
+        cv_generator.run_structured_model('a prompt', {'type': 'object'}, 'lmstudio', 'qwen', workdir=tmp_path)
+    assert not cli.called
+
+
+def test_codex_out_of_credits_counts_as_a_limit(tmp_path):
+    """TASK-416: the real codex 0.174 wording on 2026-12-10, which the queue used to treat as a generic failure."""
+    exc = _limit(tmp_path, 'user\nERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to continue.')
+    assert exc.usage_limit and exc.summary == 'Codex limit reached. Try again when the limit resets.'
