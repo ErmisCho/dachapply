@@ -422,6 +422,7 @@ def test_a_manual_generation_at_the_usage_limit_shows_one_line_and_continues_at_
         echoed = '\n'.join('> ' + line for line in input.splitlines() if line.strip())
         return SimpleNamespace(returncode=1, stdout='', stderr=f'{BANNER}\n{echoed}\nERROR rmcp::transport::worker: worker quit\n{CODEX_LIMIT}')
     monkeypatch.setattr(cv_generator, '_run_command', codex)
+    monkeypatch.setattr(cv_generator, 'claude_model_options', lambda: [])  # no Claude to fall back to (TASK-416)
     job = _job(owner, 'to_apply')
     task_id = cv_tasks.start_cv_task(job.id, owner.pk, 'profile', 'de', '', False, 'openai', 'gpt-5.5', 'medium', 'normal')
 
