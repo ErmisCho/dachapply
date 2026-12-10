@@ -2024,7 +2024,8 @@ def _post_local_json(url, payload, cancelled):
     return result['body']
 
 
-_USAGE_LIMIT=re.compile(r'usage limit|rate limit|(?:5-hour|weekly|session) limit|hit your limit|too many requests|(?:HTTP|status|error)\W{0,3}429\b', re.I)
+# TASK-416: real codex 0.174 on 2026-12-10: "ERROR: Your workspace is out of credits. Ask your workspace owner to refill ..."
+_USAGE_LIMIT=re.compile(r'usage limit|rate limit|out of credits|credit balance is too low|quota exceeded|(?:5-hour|weekly|session) limit|hit your limit|too many requests|(?:HTTP|status|error)\W{0,3}429\b', re.I)
 _RESET_TIME=re.compile(r'(?:try again at|resets?(?: at)?)\s+(\d{1,2})(?::(\d{2}))?(?:\s*([ap])\.?m\b)?', re.I)
 
 
@@ -2075,7 +2076,33 @@ def limit_line(error, retry_at):
 
 
 def run_structured_model(prompt, schema, provider, model, effort='default', speed='normal', *, workdir,
-                         cancelled=None, image_path=None, read_tools=False, model_option=None, tex_files=()):
+                         cancelled=None, image_path=None, **kwargs):
+    """_run_structured_model_once, except that a cloud provider at its usage limit hands the run to the other
+    cloud CLI once (TASK-416). If that one is limited too, or missing, the first limit error stands, so the
+    queue's reset-time retry (TASK-317) still applies. Claude's CLI path cannot send an image, so a run with
+    one stays on Codex."""
+    try:
+        return _run_structured_model_once(prompt, schema, provider, model, effort, speed, workdir=workdir,
+                                          cancelled=cancelled, image_path=image_path, **kwargs)
+    except RecoverableGenerationError as exc:
+        other={'openai':'anthropic','anthropic':'openai'}.get(provider)
+        if not exc.usage_limit or not other or other == 'anthropic' and image_path \
+                or not any(option['provider'] == other for option in cloud_model_options()):
+            raise
+        fallback_model='opus' if other == 'anthropic' else CV_DEFAULT_MODEL[1]
+        fallback_effort=effort if effort in ('low','medium','high','xhigh') else 'high'
+        logger.warning('%s at its usage limit; rerunning on %s/%s (TASK-416).', provider, other, fallback_model)
+        try:
+            return _run_structured_model_once(prompt, schema, other, fallback_model, fallback_effort, 'normal',
+                                              workdir=workdir, cancelled=cancelled, image_path=image_path, **kwargs)
+        except RecoverableGenerationError as second:
+            if second.usage_limit:
+                raise exc from None
+            raise
+
+
+def _run_structured_model_once(prompt, schema, provider, model, effort='default', speed='normal', *, workdir,
+                               cancelled=None, image_path=None, read_tools=False, model_option=None, tex_files=()):
     """Run the configured provider against `prompt`, constrained to `schema`, and return the parsed dict.
 
     Local providers use their localhost APIs directly. Cloud providers keep their existing CLI

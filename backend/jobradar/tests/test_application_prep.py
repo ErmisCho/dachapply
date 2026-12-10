@@ -424,6 +424,7 @@ def test_a_usage_limit_fails_at_once_without_repair_attempts(db, workspace, monk
     cv_assets(user)
     job = JobLead.objects.create(company='Acme', title='Engineer', original_source_text=POSTING, created_by=user)
     _fake_pdflatex(monkeypatch, GENERATED)
+    monkeypatch.setattr(cv_generator, 'claude_model_options', lambda: [])  # no Claude to fall back to (TASK-416)
     runs = []
     monkeypatch.setattr('jobradar.services.cv_generator.subprocess.run', lambda command, **kwargs: runs.append(command) or SimpleNamespace(
         returncode=1, stderr='', stdout="ERROR: You've hit your usage limit. Upgrade to Pro or try again at 6:51 PM."))
