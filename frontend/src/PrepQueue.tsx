@@ -6,6 +6,7 @@ import {useSyncExternalStore} from 'react'
 import {Link} from 'react-router-dom'
 import {api} from './api/client'
 import {about,timeLeft} from './applicationPrep'
+import {ModelSelect,SWITCH_LABELS,saveSwitch,useModels,type ModelsData,type SwitchKind} from './ModelSwitches'
 
 // TASK-325: 'skipped' is the automatic pipeline's skip verdict (document null), listed under Done.
 export type QueueStatus='queued'|'running'|'blocked'|'ready'|'skipped'|'failed'|'cancelled'
@@ -70,6 +71,9 @@ export const elapsed=(iso:string|null,now=Date.now())=>{const s=iso?Math.max(0,M
 const retries=(item:QueueItem)=>{if(!item.retry_at||item.error?.includes(' limit reached. Continues '))return null;const d=new Date(item.retry_at)
   return <p className="text-xs text-slate-600">{`Retries automatically at ${pad(d.getHours())}:${pad(d.getMinutes())}`}</p>}
 
+// TASK-417: which switch a failed row's model came from; null when the failure is not a model's (a 404, an incomplete posting).
+export const switchOf=(item:QueueItem):SwitchKind|null=>/^(Re-a|A)nalysis failed/.test(item.error)?'analysis':/^Requirements analysis failed/.test(item.error)||(item.document&&item.status!=='cancelled')?'document':null
+
 function Job({item}:{item:QueueItem}){return <Link className="break-words text-slate-600 underline-offset-2 hover:underline" to={`/jobs/${item.job_id}`}>{item.company} — {item.title}</Link>}
 
 function Section({title,items,children}:{title:string;items:QueueItem[];children:(item:QueueItem)=>any}){
@@ -78,14 +82,18 @@ function Section({title,items,children}:{title:string;items:QueueItem[];children
     <ul className="mt-2 grid gap-2 text-sm">{items.map(item=><li key={`${item.job_id}:${item.key}`} className="min-w-0 rounded border border-slate-100 p-2">{children(item)}</li>)}</ul></section>
 }
 
-export function QueueView({snap,onAction=queueAction}:{snap:QueueSnapshot;onAction?:(item:QueueItem,action:QueueAction)=>void}){
+export function QueueView({snap,onAction=queueAction,models=null,onSwitch,onRetryWith}:{snap:QueueSnapshot;onAction?:(item:QueueItem,action:QueueAction)=>void;models?:ModelsData|null;onSwitch?:(kind:SwitchKind,value:string)=>void;onRetryWith?:(item:QueueItem,kind:SwitchKind,value:string)=>void}){
   const items=snap.data?.items||[]
   const of=(...statuses:QueueStatus[])=>items.filter(i=>statuses.includes(i.status))
   const button=(item:QueueItem,action:QueueAction)=>{const id=actionId(item,action);const busy=snap.busy.includes(id)
     return <button type="button" className={action==='cancel'?'btn-danger':'btn-muted'} disabled={busy||(action==='first'&&item.position===1)} aria-busy={busy||undefined} onClick={()=>onAction(item,action)}>{ACTIONS[action]}</button>}
+  // TASK-417: pick another model for this row; it becomes the saved choice and the row is retried with it.
+  const retryWith=(item:QueueItem)=>{const kind=switchOf(item);return kind&&models&&onRetryWith?<div className="mt-1 max-w-xs"><ModelSelect kind={kind} data={models} value={models[kind].saved} label={`Retry with (${SWITCH_LABELS[kind]})`} onChange={v=>onRetryWith(item,kind,v)}/></div>:null}
   const failure=(item:QueueItem)=>snap.failed?.id.startsWith(`${item.job_id}:${item.key}:`)?<div className="field-error-message mt-1" role="alert"><span className="field-error-icon" aria-hidden="true">!</span><span>{snap.failed.detail}</span></div>:null
   return <main className="mx-auto max-w-4xl space-y-4 px-4 py-6">
     <div><h1 className="text-xl font-semibold">Document queue</h1>{snap.data&&<p className="text-sm text-slate-500">Up to {snap.data.concurrency} document{snap.data.concurrency===1?' is':'s are'} prepared at a time.</p>}</div>
+    {/* TASK-417 */}{models&&onSwitch&&<section className="rounded bg-white p-4 shadow-sm" aria-label="Models"><div className="grid gap-3 md:grid-cols-2">{(['document','analysis'] as SwitchKind[]).map(kind=><ModelSelect key={kind} kind={kind} data={models} value={models[kind].saved} onChange={v=>onSwitch(kind,v)}/>)}</div>
+      <p className="mt-1 text-xs text-slate-500">Saved for the queue. A usage limit on Codex or Claude switches to the other one automatically.</p></section>}
     {/* TASK-377 */}{snap.data?.paused&&<p role="status" className="text-sm text-amber-800">Provider limit affecting all jobs. Resumes {when(snap.data.paused.resume_at)}.</p>}
     {snap.error&&<div className="field-error-message" role="alert"><span className="field-error-icon" aria-hidden="true">!</span><span>{snap.error}</span></div>}
     {!snap.data&&!snap.error&&<p className="text-slate-500">Loading…</p>}
@@ -101,7 +109,7 @@ export function QueueView({snap,onAction=queueAction}:{snap:QueueSnapshot;onActi
       {item.eta_seconds!=null&&<p className="text-xs text-slate-500">Ready in {about(item.eta_seconds)}</p>}{failure(item)}</>}</Section>
     <Section title="Blocked" items={of('blocked')}>{item=><>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-medium">{item.label}</span><Job item={item}/><span className="ml-auto flex gap-1">{item.needs_source_choice?<Link className="btn-muted" to={`/jobs/${item.job_id}#job-text`}>Choose job text</Link>:button(item,'retry')}{item.incomplete&&button(item,'continue')}{item.cloud_retry&&button(item,'cloud')}{/* TASK-375 */}{button(item,'skip')}</span></div>
-      <p className="text-xs text-red-700">{item.error}</p>{retries(item)}{failure(item)}</>}</Section>
+      <p className="text-xs text-red-700">{item.error}</p>{retries(item)}{retryWith(item)}{failure(item)}</>}</Section>
     <Section title="Done" items={of('ready','skipped')}>{item=><>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-medium">{item.label}</span><Job item={item}/><Link className="btn-muted ml-auto" to={`/jobs/${item.job_id}`}>Review</Link></div>
       {item.status==='skipped'&&<p className="text-xs text-slate-600">{item.error}</p>}
@@ -109,8 +117,11 @@ export function QueueView({snap,onAction=queueAction}:{snap:QueueSnapshot;onActi
       {item.finished_at&&<p className="text-xs text-slate-500">Finished {when(item.finished_at)}</p>}</>}</Section>
     <Section title="Failed / cancelled" items={of('failed','cancelled')}>{item=><>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-medium">{item.label}</span><Job item={item}/><span className="ml-auto">{/* TASK-376 */}{button(item,item.status==='cancelled'?'restart':'retry')}</span></div>
-      <p className={item.status==='cancelled'?'text-xs text-slate-600':'text-xs text-red-700'}>{item.status==='cancelled'?'Cancelled':`Failed: ${item.error||'unknown error'}`}</p>{retries(item)}{failure(item)}</>}</Section>
+      <p className={item.status==='cancelled'?'text-xs text-slate-600':'text-xs text-red-700'}>{item.status==='cancelled'?'Cancelled':`Failed: ${item.error||'unknown error'}`}</p>{retries(item)}{item.status==='failed'&&retryWith(item)}{failure(item)}</>}</Section>
   </main>
 }
 
-export default function PrepQueue(){return <QueueView snap={useQueue(true)}/>}
+export default function PrepQueue(){const{data,reload}=useModels()
+  const onSwitch=async(kind:SwitchKind,value:string)=>{await saveSwitch(kind,value);await reload()}
+  const onRetryWith=async(item:QueueItem,kind:SwitchKind,value:string)=>{await onSwitch(kind,value);await queueAction(item,'retry')}
+  return <QueueView snap={useQueue(true)} models={data} onSwitch={onSwitch} onRetryWith={onRetryWith}/>}

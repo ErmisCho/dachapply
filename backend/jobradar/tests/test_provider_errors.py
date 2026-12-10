@@ -155,7 +155,7 @@ def test_a_usage_limit_without_a_time_says_to_try_again_when_it_resets(tmp_path)
 
 def test_any_other_failure_keeps_the_generic_summary(tmp_path):
     exc = _limit(tmp_path, OLLAMA_CAUSE)
-    assert exc.summary == 'The selected model could not complete the request.' and not exc.usage_limit and exc.reset_at is None
+    assert exc.summary == 'Codex gpt-6.1 could not complete the request.' and not exc.usage_limit and exc.reset_at is None
 
 
 # --- TASK-416: a provider at its usage limit hands the run to the other cloud provider ----------

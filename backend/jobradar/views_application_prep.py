@@ -13,7 +13,7 @@ from .models import JobLead
 from .services import application_prep, interview_prep
 from .services.access import accessible_jobs
 from .services.application_prep import prepare, public_state
-from .services.cv_generator import is_cv_owner
+from .services.cv_generator import available_model_options, cloud_models_only, cv_default_choice, is_cv_owner, saved_model, uses_cloud_only
 from .throttles import CVGenerationUserThrottle
 
 
@@ -142,6 +142,22 @@ def application_prep_queue(request):
     if not is_cv_owner(request.user):
         return _not_found()
     return Response(application_prep.queue_state(request.user))
+
+
+@api_view(['GET'])
+def application_prep_models(request):
+    """TASK-417: {models, default, document, analysis} -- the models the two switches offer, and what each resolves to now
+    ({provider, model, label, effort, saved}). Saving goes through PATCH /profile/ (document_*/analysis_*)."""
+    if not is_cv_owner(request.user):
+        return _not_found()
+    with cloud_models_only(uses_cloud_only(request.user.pk)):
+        options = available_model_options()
+    def resolved(saved):
+        option, effort = cv_default_choice(options, saved)
+        return {'provider': option['provider'] if option else '', 'model': option['key'] if option else '',
+                'label': option['label'] if option else '', 'effort': effort, 'saved': saved[0] + '|' + saved[1] if saved[1] else ''}
+    return Response({'models': options, 'default': resolved(('', '', '')), 'document': resolved(saved_model(request.user.pk, 'document')),
+                     'analysis': resolved(saved_model(request.user.pk, 'analysis'))})
 
 
 @api_view(['POST'])
