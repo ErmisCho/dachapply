@@ -234,16 +234,26 @@ def available_model_options():
 
 # TASK-303 AC1: owner decision 2026-10-16 -- CVs and automatic preparation run GPT-6.1-Sol at high
 # (xhigh measured 357 s for one CV). One place, so a later setting replaces these two constants.
-CV_DEFAULT_MODEL=('openai','gpt-6.1-sol')
+CV_DEFAULT_MODEL=('openai','gpt-6.2-sol')  # TASK-417: owner, 2026-12-10
 CV_DEFAULT_EFFORT='high'
 _EFFORT_ORDER=['minimal','low','medium','high','xhigh','max','ultra']
 
 
-def cv_default_choice(options):
-    """(option, effort) for CV generation and automatic preparation: CV_DEFAULT_MODEL when offered,
-    else the newest Codex model (options arrive newest first), else the first non-Ollama option;
-    at the highest declared effort not above CV_DEFAULT_EFFORT, else the model's own default."""
-    option=(next((o for o in options if (o['provider'],o['key']) == CV_DEFAULT_MODEL),None)
+def saved_model(user_id, kind):
+    """TASK-417: the account's saved (provider, model, effort) for kind 'document' or 'analysis'; ('','','') if none."""
+    profile=UserProfile.objects.filter(user_id=user_id).values(f'{kind}_provider',f'{kind}_model',f'{kind}_effort').first() if user_id else None
+    return tuple(profile.values()) if profile else ('','','')
+
+
+def cv_default_choice(options, saved=('','','')):
+    """(option, effort) for CV generation and automatic preparation: the account's `saved` (provider, model,
+    effort) when still offered (TASK-417), else CV_DEFAULT_MODEL when offered, else the newest Codex model
+    (options arrive newest first), else the first non-Ollama option; at the saved effort when that model
+    declares it, else the highest declared effort not above CV_DEFAULT_EFFORT, else the model's own default."""
+    stored=next((o for o in options if saved[1] and (o['provider'],o['key']) == tuple(saved[:2])),None)
+    if stored and saved[2] in stored.get('efforts',[]):
+        return stored,saved[2]
+    option=(stored or next((o for o in options if (o['provider'],o['key']) == CV_DEFAULT_MODEL),None)
             or next((o for o in options if o['provider'] == 'openai'),None)
             or next((o for o in options if o['provider'] != 'ollama'),None))
     if not option:
@@ -662,7 +672,7 @@ def generation_preview(job, user=None):
     selected_letter=next(iter(templates[selected_cv]['letters']), '') if selected_cv else ''
     with cloud_models_only(uses_cloud_only(getattr(user, 'pk', None))):  # TASK-360
         models=available_model_options()
-    default_option,default_effort=cv_default_choice(models)
+    default_option,default_effort=cv_default_choice(models, saved_model(getattr(user, 'pk', None), 'document'))  # TASK-417
     return {
         'language': language,
         'language_label': 'German' if language == 'de' else 'English',
@@ -2032,7 +2042,12 @@ _RESET_TIME=re.compile(r'(?:try again at|resets?(?: at)?)\s+(\d{1,2})(?::(\d{2})
 _PROVIDER_NAMES={'anthropic':'Claude','lmstudio':'LM Studio','ollama':'Ollama'}  # every other provider runs through the codex CLI
 
 
-def _provider_failure(detail, now=None, provider='openai'):
+def _model_name(provider, model):
+    """TASK-417: names the model in a failure, so the Queue says which one failed ('Codex gpt-6.2-sol')."""
+    return f"{_PROVIDER_NAMES.get(provider, 'Codex')} {model}" if model else 'The selected model'
+
+
+def _provider_failure(detail, now=None, provider='openai', model=''):
     """TASK-317: the RecoverableGenerationError for a failed provider run.
 
     A usage/rate limit -- codex "ERROR: You've hit your usage limit. ... try again at 6:51 PM.", claude
@@ -2047,7 +2062,7 @@ def _provider_failure(detail, now=None, provider='openai'):
     if not _USAGE_LIMIT.search(detail):
         # shortcut: every other failed run counts as transient, a bad key or missing model too (the cap bounds
         # those to a few refused runs); match permanent causes in `detail` once real stderr shows them.
-        return RecoverableGenerationError('The selected model could not complete the request.', detail, transient=True)
+        return RecoverableGenerationError(f'{_model_name(provider, model)} could not complete the request.', detail, transient=True)
     name=_PROVIDER_NAMES.get(provider,'Codex')
     match=_RESET_TIME.search(detail)
     detail='\n'.join(line for line in detail.splitlines() if _USAGE_LIMIT.search(line))[:2000] or detail[-500:]
@@ -2150,7 +2165,7 @@ def _run_structured_model_once(prompt, schema, provider, model, effort='default'
         except GenerationCancelled:
             raise
         except Exception as exc:
-            raise _provider_failure(_failure_detail(str(exc), '', prompt), provider=provider) from None
+            raise _provider_failure(_failure_detail(str(exc), '', prompt), provider=provider, model=model) from None
     elif provider == 'anthropic':
         executable=shutil.which('claude') or shutil.which('claude.exe')
         if not executable:
@@ -2184,7 +2199,7 @@ def _run_structured_model_once(prompt, schema, provider, model, effort='default'
     if provider not in ('lmstudio','ollama') and (result.returncode or provider != 'anthropic' and not result_path.is_file()):
         # Both streams, not the first non-empty one: which of them carries the cause and which
         # carries the transcript differs by CLI, and dropping a stream wholesale can drop the cause.
-        raise _provider_failure(_failure_detail(result.stderr, result.stdout, prompt), provider=provider)
+        raise _provider_failure(_failure_detail(result.stderr, result.stdout, prompt), provider=provider, model=model)
     _ensure_active(cancelled)
     try:
         if provider in ('lmstudio','ollama'):
@@ -2203,7 +2218,7 @@ def _run_structured_model_once(prompt, schema, provider, model, effort='default'
         if not isinstance(generated,dict):
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError, json.JSONDecodeError, OSError) as exc:
-        raise RecoverableGenerationError('The selected model returned an invalid response.', str(exc) or 'The structured response was not a JSON object.') from None
+        raise RecoverableGenerationError(f'{_model_name(provider, model)} returned an invalid response.', str(exc) or 'The structured response was not a JSON object.') from None
     return generated
 
 
@@ -2400,7 +2415,7 @@ def generate_cv_package(job, profile, cv_key, letter_key, create_letter, provide
                 for label,content in (('cv_tex',cv_tex if create_cv else ''),('letter_tex',letter_tex if create_letter else '')):
                     _reject_leaked_instructions(label,content)
             except (KeyError, TypeError, ValueError, json.JSONDecodeError, OSError) as exc:
-                raise keep_answer(RecoverableGenerationError('The selected model returned invalid application documents.', str(exc) or 'The structured response or LaTeX document was invalid.')) from None
+                raise keep_answer(RecoverableGenerationError(f'{_model_name(provider, model)} returned invalid application documents.', str(exc) or 'The structured response or LaTeX document was invalid.')) from None
             except RecoverableGenerationError as exc:  # _reject_leaked_instructions
                 raise keep_answer(exc)
             if create_cv:

@@ -146,6 +146,14 @@ class UserProfile(models.Model):
     draft_model=models.CharField(max_length=120, blank=True, default='')
     draft_effort=models.CharField(max_length=20, blank=True, default='')
     draft_auto_replies_with_model=models.BooleanField(default=True)
+    # TASK-417: the models for CVs/letters (and their requirements analysis) and for fit analysis.
+    # '' = CV_DEFAULT_MODEL; the document pick also follows the last manual generation.
+    document_provider=models.CharField(max_length=30, blank=True, default='')
+    document_model=models.CharField(max_length=120, blank=True, default='')
+    document_effort=models.CharField(max_length=20, blank=True, default='')
+    analysis_provider=models.CharField(max_length=30, blank=True, default='')
+    analysis_model=models.CharField(max_length=120, blank=True, default='')
+    analysis_effort=models.CharField(max_length=20, blank=True, default='')
     # TASK-116: one or more Google Calendar ids the owner has selected for quiet hours, one per line
     # (same one-per-line idiom as mailbox_do_not_disclose above -- see
     # services.mailbox._effective_calendar_ids). Replaces TASK-115's mailbox_calendar_ics_urls: the

@@ -62,7 +62,7 @@ from jobradar.services import cv_tasks, interview_prep, job_evaluator
 from jobradar.services.processing_control import accepting, durable, handoff_documents, store as processing_store
 from jobradar.services.access import accessible_jobs
 from jobradar.services.application_requirements import DOCUMENT_STATUSES, DOCUMENT_TYPES, POSTING_LANGUAGES, normalize_application_requirements
-from jobradar.services.cv_generator import GenerationCancelled, _edit_sidecar, _filename_label, _package_filename, _read_artifact_metadata, applicant_name, available_model_options, cloud_model_options, cloud_models_only, cv_default_choice, is_cv_owner, latest_generated_sources, limit_line, load_candidate_evidence, run_structured_model, user_templates, uses_cloud_only, validate_model_capability
+from jobradar.services.cv_generator import GenerationCancelled, _edit_sidecar, _filename_label, _package_filename, _read_artifact_metadata, applicant_name, available_model_options, cloud_model_options, cloud_models_only, cv_default_choice, saved_model, is_cv_owner, latest_generated_sources, limit_line, load_candidate_evidence, run_structured_model, user_templates, uses_cloud_only, validate_model_capability
 from jobradar.services.posting_fetch import PART_NAMES, fetch_missing_sources, posting_missing
 from jobradar.services.prompt_builder import APPLICATION_REQUIREMENTS_RULES, APPLICATION_REQUIREMENTS_SCHEMA_FIELD, build_candidate_profile_text, user_profile_settings
 
@@ -262,7 +262,7 @@ def _gate(job, user, only=''):
                              for key, asset in letters.items() if key != recommended]
     cloud = uses_cloud_only(user.pk)  # TASK-360
     with cloud_models_only(cloud):
-        option, effort = cv_default_choice(available_model_options())  # TASK-303 AC1
+        option, effort = cv_default_choice(available_model_options(), saved_model(user.pk, 'document'))  # TASK-303 AC1, TASK-417
     if not option:
         return f'{NO_CLOUD if cloud else NO_MODEL}.', [], '', None
     choice = {'provider': option['provider'], 'model': option['key'], 'effort': effort, 'speed': 'normal'}
@@ -453,11 +453,11 @@ def prepare(job_id, user, retry=False, inline=False, cloud=False, only=''):
     return public_state(job, user)
 
 
-def _analyse(job, cancelled=None, cloud=False):
+def _analyse(job, cancelled=None, cloud=False, user_id=None):
     """TASK-308: the posting's application requirements from the CV default model, normalised as analysis.
     TASK-360: `cloud` looks for cloud models only."""
     with cloud_models_only(cloud):
-        option, effort = cv_default_choice(available_model_options())
+        option, effort = cv_default_choice(available_model_options(), saved_model(user_id, 'document'))  # TASK-417
         if not option:
             raise RuntimeError(NO_CLOUD if cloud else NO_MODEL)
         provider, model = option['provider'], option['key']
@@ -588,7 +588,7 @@ def _analyse_then_prepare(job_id, user_id, retry, cloud=False):
                 stop, cloud = _stoppable(job_id, cloud or uses_cloud_only(user_id))
             try:
                 minutes = _profile_value(user_id, 'analysis_time_limit_minutes')
-                requirements = _bounded(partial(_analyse, job, cloud=cloud), minutes * MINUTE, stop)  # TASK-357
+                requirements = _bounded(partial(_analyse, job, cloud=cloud, user_id=user_id), minutes * MINUTE, stop)  # TASK-357
             except Exception as exc:  # AC2: the page says why, never a silent stop
                 error = _limit_error(exc, user_id, job_id) or str(getattr(exc, 'summary', '') or exc)[:300].rstrip('.')
                 with _lock:  # TASK-317: a usage limit is retried automatically once it resets
@@ -724,8 +724,9 @@ def _pipeline(job_id, user_id, reanalyse='', cloud=False):
                                 raise GenerationCancelled()
                             stage(name, started=began)
                     with cloud_models_only(cloud):
-                        option, effort = cv_default_choice(available_model_options())
-                        if option and FIT_ANALYSIS_EFFORT in option.get('efforts', []):  # TASK-394
+                        saved = saved_model(user_id, 'analysis')  # TASK-417
+                        option, effort = cv_default_choice(available_model_options(), saved)
+                        if option and not saved[2] and FIT_ANALYSIS_EFFORT in option.get('efforts', []):  # TASK-394; a saved effort wins
                             effort = FIT_ANALYSIS_EFFORT
                         next_stage('fetching')
                         fetch_missing_sources([job])

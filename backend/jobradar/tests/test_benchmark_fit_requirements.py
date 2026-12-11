@@ -33,7 +33,7 @@ def workload(db, monkeypatch):  # TASK-368
     job = JobLead.objects.create(created_by=user, company='Example', title='Engineer', original_source_text=POSTING)
     options = [{'provider': 'openai', 'key': 'fake', 'efforts': ['high'], 'default_effort': 'high'}]
     monkeypatch.setattr(prep, 'available_model_options', lambda: options)
-    monkeypatch.setattr(prep, 'cv_default_choice', lambda opts: (opts[0], 'high'))
+    monkeypatch.setattr(prep, 'cv_default_choice', lambda opts, saved=('', '', ''): (opts[0], 'high'))
     monkeypatch.setattr(prep, 'validate_model_capability', lambda *a: {})
     monkeypatch.setattr(evaluator, 'validate_model_capability', lambda *a: {})
     calls = []

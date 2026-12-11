@@ -290,7 +290,7 @@ def run_fixture(fixture, experiment, variant, workers, output):
             CODEX_APPLICATION_RULES_PATH=str(workspace / 'application-rules.md'),
             CODEX_LEARNED_PREFERENCES_BUDGET=data['conditions']['learned_preferences_budget']))
         choice = gen.cv_default_choice
-        def matched_choice(options):
+        def matched_choice(options, saved=('', '', '')):  # TASK-417: the exported conditions, never the scratch account's pick
             option, effort = choice(options)
             if not option or [option['provider'], option['key']] != data['conditions']['model'] or effort != data['conditions']['effort']:
                 raise CommandError('Exported document model/effort unavailable; refusing an unmatched workload.')
