@@ -726,7 +726,7 @@ def _pipeline(job_id, user_id, reanalyse='', cloud=False):
                     with cloud_models_only(cloud):
                         saved = saved_model(user_id, 'analysis')  # TASK-417
                         option, effort = cv_default_choice(available_model_options(), saved)
-                        if option and not saved[1] and FIT_ANALYSIS_EFFORT in option.get('efforts', []):  # TASK-394
+                        if option and not saved[2] and FIT_ANALYSIS_EFFORT in option.get('efforts', []):  # TASK-394; a saved effort wins
                             effort = FIT_ANALYSIS_EFFORT
                         next_stage('fetching')
                         fetch_missing_sources([job])

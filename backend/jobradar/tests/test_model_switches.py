@@ -37,14 +37,16 @@ def test_saved_documents_model_runs_the_automatic_cvs_and_letters(client, owner,
     assert generator['calls'] and {(c['provider'], c['model'], c['effort']) for c in generator['calls']} == {('anthropic', 'sonnet', 'medium')}
 
 
-def test_saved_analysis_model_runs_the_fit_analysis(owner, client, tasks, fetch, model, monkeypatch, django_capture_on_commit_callbacks):
-    _save(owner, 'analysis', 'anthropic', 'sonnet', 'medium')
+@pytest.mark.parametrize('saved,expected', [('low', 'low'), ('', 'medium')])  # '': the switch saves no effort, so TASK-394's medium applies
+def test_saved_analysis_model_runs_the_fit_analysis(saved, expected, owner, client, tasks, fetch, model, monkeypatch, django_capture_on_commit_callbacks):
+    monkeypatch.setattr(application_prep, 'available_model_options', lambda: [{**SOL, 'efforts': ['low', 'medium', 'high']}])
+    _save(owner, 'analysis', 'openai', 'gpt-6.2-sol', saved)
     used = []
     inner = job_evaluator.evaluate_jobs
     monkeypatch.setattr(job_evaluator, 'evaluate_jobs', lambda ids, user, *args, **kw: used.append(args[:3]) or inner(ids, user, *args, **kw))
     model['answers'] = ['skip']
     _add(client, django_capture_on_commit_callbacks)
-    assert used == [('anthropic', 'sonnet', 'medium')]
+    assert used == [('openai', 'gpt-6.2-sol', expected)]
 
 
 def test_a_manual_generation_saves_its_model_as_the_documents_default(client, owner, monkeypatch):

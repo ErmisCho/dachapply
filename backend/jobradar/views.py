@@ -2457,8 +2457,9 @@ def generate_cv_documents(request, job_id):
         task_id=start_cv_task(job.id,request.user.id,candidate_context,request.data.get('cv_template') or '',letter_key,create_letter,request.data.get('provider') or '',request.data.get('model') or '',request.data.get('effort') or '',request.data.get('speed') or 'normal',**task_kwargs)
     except RuntimeError:
         return Response({'detail':'CV generation is restarting. Try again shortly.'}, status=503)
-    # TASK-417: the model last used for a CV or letter becomes the account's document model.
-    UserProfile.objects.filter(user=request.user).update(document_provider=request.data.get('provider') or '', document_model=request.data.get('model') or '', document_effort=request.data.get('effort') or '')
+    # TASK-417: the model last used for a CV or letter becomes the account's document model (none sent: keep it).
+    if request.data.get('model'):
+        UserProfile.objects.filter(user=request.user).update(document_provider=request.data.get('provider') or '', document_model=request.data.get('model') or '', document_effort=request.data.get('effort') or '')
     return Response(_started_cv_task(task_id,request.user.id), status=status.HTTP_202_ACCEPTED)
 
 
