@@ -160,7 +160,7 @@ def test_a_failure_blocks_with_retry_and_a_usage_limit_retries_after_the_reset(o
                                                    reset_at=datetime.fromisoformat('2026-10-21T18:51:00+02:00')), 'maybe']
     job = _add(client, django_capture_on_commit_callbacks)
     assert _pipeline(job, owner)['stage'] == 'failed' and not JobEvaluation.objects.filter(job=job).exists()
-    blocked = {**_blocked(job, 'Analysis failed: Codex limit reached. Continues automatically at 18:52. Press Retry.'), 'job_status': 'new', 'retry_at': '2026-10-21T18:52:00+02:00'}
+    blocked = {**_blocked(job, 'Analysis failed: Codex limit reached. Continues automatically at 18:52. Press Retry.', 'openai|gpt-6.1'), 'job_status': 'new', 'retry_at': '2026-10-21T18:52:00+02:00'}
     assert _items(client) == [blocked]
     _at(monkeypatch, '2026-10-21T18:52:00+02:00')
     with django_capture_on_commit_callbacks(execute=True):

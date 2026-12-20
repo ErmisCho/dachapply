@@ -101,7 +101,7 @@ def test_task319_a_failed_reanalysis_blocks_with_retry_and_a_usage_limit_retries
     model['answers'] = [RecoverableGenerationError('Usage limit reached; resets at 18:51.', usage_limit=True,
                                                    reset_at=datetime.fromisoformat('2026-10-19T18:51:00+02:00')), 'maybe']
     _retry(client, job, django_capture_on_commit_callbacks)
-    blocked = {**_blocked(job, 'Re-analysis failed: Usage limit reached; resets at 18:51. Press Retry.'), 'retry_at': '2026-10-19T18:52:00+02:00'}
+    blocked = {**_blocked(job, 'Re-analysis failed: Usage limit reached; resets at 18:51. Press Retry.', 'openai|gpt-6.1'), 'retry_at': '2026-10-19T18:52:00+02:00'}
     assert _items(client) == [blocked] and tasks['started'] == [] and len(model['calls']) == 1
     # TASK-317: once it resets, the blocked Retry runs again -- the text is no longer thin, it re-analyses anyway.
     _at(monkeypatch, '2026-10-19T18:52:00+02:00')

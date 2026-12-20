@@ -4,7 +4,7 @@ from unittest.mock import patch
 import pytest
 
 from jobradar.models import UserProfile
-from jobradar.services import application_prep, cv_generator, job_evaluator
+from jobradar.services import application_prep, cv_generator, cv_tasks, job_evaluator
 from jobradar.services.cv_generator import cv_default_choice
 from jobradar.tests.test_application_prep import _job, _move, _one_german_letter, client, generator, owner, workspace  # noqa: F401 -- fixtures
 from jobradar.tests.test_application_prep_queue import tasks, timers  # noqa: F401 -- fixtures
@@ -74,3 +74,61 @@ def test_the_models_endpoint_says_what_each_switch_resolves_to(client, owner):
 def test_a_failure_names_the_model_that_failed():
     exc = cv_generator._provider_failure('Engine protocol predict request returned 400', provider='lmstudio', model='qwen/qwen4-35b-a3b')
     assert exc.summary == 'LM Studio qwen/qwen4-35b-a3b could not complete the request.'
+
+
+def _row(owner, kind):
+    return next(item for item in application_prep.queue_state(owner)['items'] if item['status'] == kind)
+
+
+def test_a_failed_document_row_keeps_the_model_its_own_attempt_ran_on(client, owner, generator, django_capture_on_commit_callbacks):
+    _one_german_letter(owner)
+    _save(owner, 'document', 'anthropic', 'sonnet', 'medium')
+    generator['fail'] = {'cv-de', 'cv-en'}
+    job = _job(owner)
+    _move(client, job, 'to_apply', django_capture_on_commit_callbacks)
+    # Codex review: the job's model changing later (another document prepared with B) must not relabel the failed CV
+    application_prep._save(job, owner.pk, lambda prep: prep.update(model={'provider': 'openai', 'model': 'gpt-6.1', 'effort': '', 'speed': ''}))
+    assert _row(owner, 'failed')['model'] == 'anthropic|sonnet'
+
+
+def test_a_failed_document_row_names_the_model_that_actually_failed(client, owner, generator, monkeypatch, django_capture_on_commit_callbacks):
+    def generate(*_args, **_kwargs):
+        failed = cv_generator.RecoverableGenerationError('Claude failed.')
+        failed.ran = 'anthropic|opus'  # what run_structured_model sets when TASK-416's switched-to provider fails
+        raise failed
+    monkeypatch.setattr(cv_tasks, 'generate_cv_package', generate)
+    _save(owner, 'document', 'openai', 'gpt-6.1')
+    _move(client, _job(owner), 'to_apply', django_capture_on_commit_callbacks)
+    assert _row(owner, 'failed')['model'] == 'anthropic|opus'
+
+
+def test_a_failed_fit_analysis_records_the_model_that_ran_and_its_blocked_row_carries_it(owner, client, tasks, fetch, model, monkeypatch, django_capture_on_commit_callbacks):
+    monkeypatch.setattr(application_prep, 'available_model_options', lambda: [SOL])
+    model['answers'] = [RuntimeError('boom')]
+    job = _add(client, django_capture_on_commit_callbacks)
+    assert application_prep._state(job, owner)['pipeline']['model'] == 'openai|gpt-6.2-sol'
+    assert _row(owner, 'blocked')['model'] == 'openai|gpt-6.2-sol'
+
+
+def test_a_failed_requirements_analysis_row_names_the_model_that_ran(client, owner, generator, monkeypatch, django_capture_on_commit_callbacks):
+    from jobradar.tests.test_application_prep import _model as _requirements_model
+    calls = _requirements_model(monkeypatch, cv_generator.RecoverableGenerationError('Quota exceeded.'))
+    _move(client, _job(owner, requirements={}), 'to_apply', django_capture_on_commit_callbacks)
+    (_, provider, model, _), = calls
+    assert _row(owner, 'blocked')['model'] == f'{provider}|{model}'
+
+
+def test_a_fit_analysis_that_fails_while_fetching_names_no_model(owner, client, tasks, fetch, model, monkeypatch, django_capture_on_commit_callbacks):
+    monkeypatch.setattr(application_prep, 'available_model_options', lambda: [SOL])
+    monkeypatch.setattr(application_prep, 'fetch_missing_sources', lambda jobs, **kw: (_ for _ in ()).throw(RuntimeError('site down')))
+    job = _add(client, django_capture_on_commit_callbacks)  # Codex review: no model was called, so none is named
+    assert application_prep._state(job, owner)['pipeline']['model'] == ''
+
+
+def test_a_requirements_analysis_switched_by_a_usage_limit_names_the_model_that_failed(client, owner, generator, monkeypatch, django_capture_on_commit_callbacks):
+    from jobradar.tests.test_application_prep import _model as _requirements_model
+    failed = cv_generator.RecoverableGenerationError('Claude failed.')
+    failed.ran = 'anthropic|opus'  # what run_structured_model sets when TASK-416's switched-to provider fails
+    _requirements_model(monkeypatch, failed)
+    _move(client, _job(owner, requirements={}), 'to_apply', django_capture_on_commit_callbacks)
+    assert _row(owner, 'blocked')['model'] == 'anthropic|opus'

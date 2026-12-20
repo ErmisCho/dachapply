@@ -192,5 +192,5 @@ def queue_items(user):
                       'label': 'Writing prep notes' if run.get('status') == 'running' else 'Waiting to write prep notes',
                       'document': None, 'language': None, 'status': 'running', 'position': None, 'progress': 0, 'eta_seconds': None,
                       'error': '', 'files': [], 'queued_at': None, 'started_at': run.get('at'), 'finished_at': None, 'retry_at': None,
-                      'incomplete': False})
+                      'incomplete': False, 'model': ''})  # TASK-417
     return items

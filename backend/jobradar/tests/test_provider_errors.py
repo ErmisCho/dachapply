@@ -202,6 +202,11 @@ def test_both_limited_keeps_the_first_limit_and_its_reset(tmp_path):
     assert exc.summary.startswith('Codex limit reached') and exc.usage_limit and exc.reset_at and len(runs) == 2
 
 
+def test_a_switched_run_that_fails_names_the_model_it_switched_to(tmp_path):
+    exc, runs = _switch(tmp_path, 'openai', {'codex': 'limit', 'claude': 'fail'})
+    assert not exc.usage_limit and exc.ran == 'anthropic|opus' and len(runs) == 2  # TASK-417: the Queue names this one
+
+
 def test_no_other_cli_keeps_the_limit_without_a_second_run(tmp_path):
     exc, runs = _switch(tmp_path, 'openai', {'codex': 'limit', 'claude': 'ok'},
                         which=lambda name: f'/usr/bin/{name}' if 'codex' in name else None)

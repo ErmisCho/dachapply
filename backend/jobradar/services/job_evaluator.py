@@ -112,7 +112,7 @@ def evaluate_jobs(job_ids, user, provider, model, effort='default', speed='norma
         # TASK-319: a usage limit says so too, so the late-text re-analysis can retry after the reset (TASK-317).
         # TASK-350: a provider run that failed for another reason says that too, for the same retry with its own cap.
         limit = {'usage_limit': True, 'reset_at': exc.reset_at} if exc.usage_limit else {'transient': True} if exc.transient else {}
-        return {'ok': False, 'errors': [exc.summary], 'detail': exc.diagnostics, **limit}
+        return {'ok': False, 'errors': [exc.summary], 'detail': exc.diagnostics, **limit, 'ran': getattr(exc, 'ran', '')}  # TASK-417
 
     if not isinstance(data, dict) or not isinstance(data.get('evaluations'), list):
         return {'ok': False, 'errors': ['Root must contain evaluations list'], 'detail': ''}

@@ -632,7 +632,7 @@ def _run(task_id, job_id, user_id, profile, cv_key, letter_key, create_letter, p
                 _reruns[task_id]=inputs
                 error=limit_line(error,retry_at)
         _update(task_id, status='scheduled' if retry_at else 'failed', stage=error if retry_at else 'Failed', error=error, diagnostics=getattr(exc,'diagnostics',str(exc)), repair_attempts=getattr(exc,'repair_attempts',0),
-                usage_limit=getattr(exc,'usage_limit',False), reset_at=reset_at.isoformat() if reset_at else None, retry_at=retry_at)
+                usage_limit=getattr(exc,'usage_limit',False), reset_at=reset_at.isoformat() if reset_at else None, retry_at=retry_at, ran=getattr(exc,'ran',''))  # TASK-417
     finally:
         if on_finish:
             # TASK-280.2: persists the outcome of a prepared variant; must never mask the task's own result.
@@ -677,7 +677,7 @@ def _run_compile(task_id, job_id, user_id, cv_key, source_cv, source_letter, sou
             detail='; '.join([str(exc).splitlines()[0]]+[line.strip() for line in lines if line.startswith('!') or 'LaTeX Error' in line])[:1500]
             fallback={**fallback,'revision_instructions':fallback['revision_instructions']+f'\n\nThe exact replacements above were applied but the result failed: {detail}. Apply the same replacements and fix this error without other changes.'}
         else:
-            _update(task_id,status='failed',stage='Failed',error=str(exc).splitlines()[0][:500],diagnostics=getattr(exc,'diagnostics',str(exc)))
+            _update(task_id,status='failed',stage='Failed',error=str(exc).splitlines()[0][:500],diagnostics=getattr(exc,'diagnostics',str(exc)),ran=getattr(exc,'ran',''))  # TASK-417
             return ''
     finally:
         close_old_connections()

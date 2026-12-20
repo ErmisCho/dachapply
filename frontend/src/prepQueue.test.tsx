@@ -17,7 +17,7 @@ const fixture=():QueueData=>({concurrency:2,summary:{done:1,total:4,analyses_lef
   item({job_id:12,company:'Delta',title:'QA',key:'letter-de',label:'German letter',document:'letter',status:'failed',position:null,error:'provider down'}),
   item({job_id:13,company:'Epsilon',title:'PM',key:'cv-de',status:'cancelled',position:null}),
 ]})
-const view=(s:Partial<QueueSnapshot>)=>renderToStaticMarkup(<MemoryRouter><QueueView snap={{data:null,error:'',busy:[],failed:null,...s}}/></MemoryRouter>)
+const view=(s:Partial<QueueSnapshot>,more:Partial<Parameters<typeof QueueView>[0]>={})=>renderToStaticMarkup(<MemoryRouter><QueueView snap={{data:null,error:'',busy:[],failed:null,...s}} doneOpen {...more}/></MemoryRouter>)
 const section=(html:string,title:string)=>html.match(new RegExp(`<section[^>]*aria-label="${title}".*?</section>`))?.[0]||''
 
 let calls:{method:string;url:string;body:any}[]=[]
@@ -46,7 +46,7 @@ describe('queue page sections',()=>{
     expect(running).toMatch(/<progress[^>]*value="45"/)
     expect(running).toContain('45% · about 2 min left')
     const queued=section(html,'Queued')
-    expect(queued).toMatch(/#1 English letter.*#2 English message/)
+    expect(queued).toMatch(/Queued #1.*English letter.*Queued #2.*English message/)
     expect(queued.match(/Move to front/g)?.length).toBe(2)
     expect(queued.match(/>Cancel</g)?.length).toBe(2)
     expect(queued).not.toContain('German CV')
@@ -56,9 +56,10 @@ describe('queue page sections',()=>{
     expect(done).toContain('Me-CV-Gamma-EN.tex')
     expect(done).toContain('Finished ')
     expect(done).toMatch(/href="\/jobs\/11"[^>]*>Review</)
-    const failed=section(html,'Failed / cancelled')
-    expect(failed).toContain('Failed: provider down')
-    expect(failed).toContain('Cancelled')
+    const failed=section(html,'Needs attention')
+    expect(failed).toContain('Failed<')
+    expect(failed).toContain('provider down')
+    expect(failed).toContain('Cancelled<')
     expect(failed.match(/>Retry</g)?.length).toBe(1) // TASK-376
     expect(failed).toContain('>Restart<')
     expect(html).toContain('Up to 2 documents are prepared at a time.')
@@ -70,7 +71,7 @@ describe('queue page sections',()=>{
     expect(html).not.toContain('<section')
     const onlyDone=view({data:{concurrency:1,items:[fixture().items[3]]}})
     expect(onlyDone).toContain('aria-label="Done"')
-    for(const title of ['Running','Queued','Failed / cancelled'])expect(onlyDone).not.toContain(`aria-label="${title}"`)
+    for(const title of ['Running','Queued','Needs attention'])expect(onlyDone).not.toContain(`aria-label="${title}"`)
     expect(onlyDone).not.toContain('queued automatically')
   })
 })
@@ -116,14 +117,14 @@ describe('usage-limit retries (TASK-317)',()=>{
     const data=fixture();data.items[4]={...data.items[4],error:'Usage limit reached; resets at 18:51.',retry_at:at}
     data.items.push(item({job_id:30,company:'Iota',key:'',label:'Documents',status:'blocked',position:null,error:'Requirements analysis failed: Usage limit reached; resets at 18:51. Press Prepare to retry.',retry_at:at}))
     const html=view({data})
-    expect(section(html,'Failed / cancelled')).toContain('Failed: Usage limit reached; resets at 18:51.</p><p class="text-xs text-slate-600">Retries automatically at 18:52</p>')
-    expect(section(html,'Blocked')).toContain('Retries automatically at 18:52')
+    expect(section(html,'Needs attention')).toContain('Usage limit reached; resets at 18:51.</p><p class="text-xs text-slate-600">Retries automatically at 18:52</p>')
+    expect(section(html,'Needs attention')).toContain('Retries automatically at 18:52')
     expect(view({data:fixture()})).not.toContain('Retries automatically')
   })
   it('shows a limit line that already says when it continues once, not twice (TASK-359)',()=>{
     const data=fixture();data.items[4]={...data.items[4],error:'Codex limit reached. Continues automatically at 18:51.',retry_at:new Date(2026,9,19,18,52).toISOString()}
-    const failed=section(view({data}),'Failed / cancelled')
-    expect(failed).toContain('Failed: Codex limit reached. Continues automatically at 18:51.</p>')
+    const failed=section(view({data}),'Needs attention')
+    expect(failed).toContain('Codex limit reached. Continues automatically at 18:51.</p>')
     expect(failed).not.toContain('Retries automatically')
   })
 })
@@ -132,16 +133,15 @@ const blocked=item({job_id:21,company:'Zeta',title:'Ops Engineer',key:'',label:'
 const withBlocked=():QueueData=>{const d=fixture();d.items.splice(3,0,blocked);return d}
 
 describe('blocked jobs',()=>{
-  it('lists a blocked job under Blocked, between Queued and Done, with its reason and a Retry button',()=>{
+  it('lists a blocked job under Needs attention, first, with its reason and a Retry button',()=>{
     const html=view({data:withBlocked()})
-    const listed=section(html,'Blocked')
+    const listed=section(html,'Needs attention')
     expect(listed).toContain('href="/jobs/21"')
     expect(listed).toContain('Zeta — Ops Engineer')
     expect(listed).toContain('The job has no usable posting text yet.')
-    expect(listed.match(/>Retry</g)?.length).toBe(1)
-    expect(html.indexOf('aria-label="Queued"')).toBeLessThan(html.indexOf('aria-label="Blocked"'))
-    expect(html.indexOf('aria-label="Blocked"')).toBeLessThan(html.indexOf('aria-label="Done"'))
-    for(const title of ['Running','Queued','Done','Failed / cancelled'])expect(section(html,title)).not.toContain('Zeta')
+    expect(listed.match(/>Retry</g)?.length).toBe(2)   // Zeta plus the fixture's failed row
+    for(const [a,b] of [['Needs attention','Running'],['Running','Queued'],['Queued','Done']])expect(html.indexOf(`aria-label="${a}"`)).toBeLessThan(html.indexOf(`aria-label="${b}"`))
+    for(const title of ['Running','Queued','Done'])expect(section(html,title)).not.toContain('Zeta')
   })
 
   it('posts retry with an empty key and renders the returned list',async()=>{
@@ -150,13 +150,13 @@ describe('blocked jobs',()=>{
     await queueAction(blocked,'retry')
     expect(calls).toEqual([{method:'POST',url:'/api/jobs/application-prep/queue/action/',body:{job_id:21,key:'',action:'retry'}}])
     expect(queueSnapshot().data).toEqual(after)
-    expect(view(queueSnapshot())).not.toContain('aria-label="Blocked"')
+    expect(view(queueSnapshot())).not.toContain('aria-label="Needs attention"')
   })
 
   it('shows a failed retry inline under Blocked',async()=>{
     reply=()=>({status:400,body:{detail:'Still no posting text.'}})
     await queueAction(blocked,'retry')
-    expect(section(view({...queueSnapshot(),data:withBlocked()}),'Blocked')).toMatch(/role="alert".*Still no posting text\./)
+    expect(section(view({...queueSnapshot(),data:withBlocked()}),'Needs attention')).toMatch(/role="alert".*Still no posting text\./)
   })
 
   it('does not trigger the fast poll on its own',async()=>{
@@ -175,10 +175,10 @@ describe('incomplete postings (TASK-322)',()=>{
   const held=item({...blocked,job_id:22,company:'Eta',incomplete:true,error:'Posting incomplete: missing salary, company description. Paste the full posting on the job page, or Continue anyway.'})
   it('offers Continue anyway beside Retry only for an incomplete blocked item',()=>{
     const d=withBlocked();d.items.push(held)
-    const listed=section(view({data:d}),'Blocked')
-    expect(listed.match(/>Retry</g)?.length).toBe(2)
+    const listed=section(view({data:d}),'Needs attention')
+    expect(listed.match(/>Retry</g)?.length).toBe(3)   // the fixture's failed row, the blocked one, the held one
     expect(listed.match(/>Continue anyway</g)?.length).toBe(1)
-    expect(listed).toMatch(/Eta — Ops Engineer.*>Retry<\/button><button[^>]*>Continue anyway</)
+    expect(listed).toMatch(/Eta — Ops Engineer.*>Retry<\/button>.*>Continue anyway</)
     expect(view({data:fixture()})).not.toContain('Continue anyway')
   })
   it('posts continue with an empty key and renders the returned list',async()=>{
@@ -300,7 +300,7 @@ describe('queue estimate text (TASK-340)',()=>{
     const data=fixture();data.items[1]={...data.items[1],eta_seconds:720}
     data.items.unshift(item({job_id:41,key:'',label:'Waiting to analyse',document:null,status:'running',position:null,eta_seconds:300}))
     const html=view({data})
-    expect(section(html,'Queued')).toMatch(/#1 English letter.*Ready in about 12 min/)
+    expect(section(html,'Queued')).toMatch(/Queued #1.*English letter.*Ready in about 12 min/)
     expect(section(html,'Queued').match(/Ready in/g)?.length).toBe(1)   // the message has no estimate
     expect(section(html,'Running')).toMatch(/Waiting to analyse.*about 5 min left/)
   })
@@ -319,11 +319,11 @@ describe('pipeline steps (TASK-325)',()=>{
     expect(running.match(/<progress/g)?.length).toBe(1)   // only the German CV's
     const done=section(html,'Done')
     expect(done).toMatch(/Not applying.*href="\/jobs\/42"[^>]*>Review<.*Skip · fit 44.*Finished /)
-    for(const title of ['Queued','Blocked','Failed / cancelled'])expect(section(html,title)).not.toContain('Kappa')
+    for(const title of ['Queued','Needs attention'])expect(section(html,title)).not.toContain('Kappa')
   })
   it('shows a daily-limit hold as Blocked with Retry, posting an empty key',async()=>{
     const held=step({label:'Documents',status:'blocked',error:'Daily limit of 50 automatic runs reached. Press Retry to run it now, or raise the limit on the Profile page.'})
-    const listed=section(view({data:{concurrency:2,items:[held]}}),'Blocked')
+    const listed=section(view({data:{concurrency:2,items:[held]}}),'Needs attention')
     expect(listed).toContain('Daily limit of 50 automatic runs reached.')
     expect(listed.match(/>Retry</g)?.length).toBe(1)
     await queueAction(held,'retry')
@@ -348,11 +348,11 @@ describe('finding models and the cloud retry (TASK-360)',()=>{
     const cloud=step({label:'Analysing fit',status:'running',cloud_retry:false})
     expect(section(view({data:{concurrency:1,items:[cloud]}}),'Running')).not.toContain('Use cloud models only this time')
     const choose=step({job_id:53,label:'Documents',status:'blocked',needs_source_choice:true,error:'Choose which job text to use (Keep current or Use fetched) before documents are prepared.'})
-    const html=section(view({data:{concurrency:1,items:[choose]}}),'Blocked')
+    const html=section(view({data:{concurrency:1,items:[choose]}}),'Needs attention')
     expect(html).toContain('href="/jobs/53#job-text"')
     expect(html).toContain('Choose job text')
     expect(html).not.toContain('>Retry<')
-    const other=section(view({data:{concurrency:1,items:[{...choose,needs_source_choice:false,incomplete:true}]}}),'Blocked')
+    const other=section(view({data:{concurrency:1,items:[{...choose,needs_source_choice:false,incomplete:true}]}}),'Needs attention')
     expect(other).toContain('>Retry<')
     expect(other).toContain('Continue anyway')
     expect(other).not.toContain('Choose job text')
@@ -360,21 +360,21 @@ describe('finding models and the cloud retry (TASK-360)',()=>{
   it('offers it on a failed analysis, posting the job with an empty key, and shows a refusal',async()=>{
     const failed=step({label:'Documents',status:'blocked',error:'Analysis failed: Stopped after 5 minutes, the time limit for one analysis. Press Retry.',cloud_retry:true})
     const held=step({job_id:52,label:'Documents',status:'blocked',error:'Daily limit of 50 automatic runs reached.'})
-    const blocked=section(view({data:{concurrency:2,items:[failed,held]}}),'Blocked')
+    const blocked=section(view({data:{concurrency:2,items:[failed,held]}}),'Needs attention')
     expect(blocked.match(/Use cloud models only this time/g)?.length).toBe(1)
     reply=()=>({status:400,body:{detail:'No cloud model is available: neither the Codex nor the Claude CLI is installed on this machine.'}})
     await queueAction(failed,'cloud')
     expect(calls).toEqual([{method:'POST',url:'/api/jobs/application-prep/queue/action/',body:{job_id:50,key:'',action:'cloud'}}])
-    expect(section(view({data:{concurrency:2,items:[failed]},failed:queueSnapshot().failed}),'Blocked')).toContain('No cloud model is available')
+    expect(section(view({data:{concurrency:2,items:[failed]},failed:queueSnapshot().failed}),'Needs attention')).toContain('No cloud model is available')
   })
 })
 
 // TASK-375 TASK-376: controls cover every live row and durable cancelled work.
 it('offers Skip and Cancel on active rows and Restart on cancelled analyses',()=>{
   const html=view({data:{concurrency:1,items:[item({}),item({job_id:8,key:'',document:null,status:'running',stage:'analysing'}),item({job_id:9,key:'',document:null,status:'blocked'}),item({job_id:10,key:'',document:null,status:'cancelled'})]}})
-  for(const title of ['Running','Queued','Blocked'])expect(section(html,title)).toContain('>Skip<')
+  for(const title of ['Running','Queued','Needs attention'])expect(section(html,title)).toContain('>Skip<')
   expect(section(html,'Running')).toContain('>Cancel<')
-  expect(section(html,'Failed / cancelled')).toContain('>Restart<')
+  expect(section(html,'Needs attention')).toContain('>Restart<')
 })
 
 
@@ -387,4 +387,43 @@ it('shows one provider limit notice with the resume time for all jobs',()=>{
   expect(html).toContain('Resumes ')
   expect(html).toContain(new Date(data.paused.resume_at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}))
   expect(view({data:fixture()})).not.toContain('Provider limit affecting all jobs')
+})
+
+// TASK-418: one grouped list, Done collapsed, secondary actions in a row menu, the failing model named.
+describe('queue redesign (TASK-418)',()=>{
+  it('groups rows as Needs attention, Running, Queued, Done',()=>{
+    const html=view({data:fixture()})
+    const at=['Needs attention','Running','Queued','Done'].map(t=>html.indexOf(`aria-label="${t}"`))
+    expect(at.every(i=>i>=0)).toBe(true)
+    expect(at).toEqual([...at].sort((a,b)=>a-b))
+    expect(html).toMatch(/Needs attention <span[^>]*>\(2\)/)
+  })
+  it('collapses Done by default, showing its count, and expands with aria-expanded',()=>{
+    const closed=view({data:fixture()},{doneOpen:false})
+    expect(closed).toMatch(/aria-expanded="false"[^>]*>.*Done <span[^>]*>\(1\)/)
+    expect(closed).not.toContain('Me-CV-Gamma-EN.pdf')
+    const open=view({data:fixture()})
+    expect(open).toMatch(/aria-expanded="true"/)
+    expect(open).toContain('Me-CV-Gamma-EN.pdf')
+  })
+  it('keeps one primary action visible and moves the rest into the row menu',async()=>{
+    const html=view({data:fixture()})
+    const queued=section(html,'Queued')
+    expect(queued).toContain('aria-haspopup="menu"')
+    expect(queued).toMatch(/role="menu".*role="menuitem"[^>]*>Move to front<.*role="menuitem"[^>]*>Cancel<.*role="menuitem"[^>]*>Skip</)
+    expect(queued.replace(/<details.*?<\/details>/g,'')).not.toContain('<button')   // nothing visible without opening
+    await queueAction(fixture().items[1],'skip');expect(calls[calls.length-1].body.action).toBe('skip')   // a menu item's onClick is onAction -> queueAction
+  })
+  it('names the model on failed and blocked model rows, not on others',()=>{
+    const models:any={models:[{provider:'openai',key:'gpt-6.2-sol',label:'GPT 6.2 Sol'}],default:{label:'d',saved:''},document:{saved:''},analysis:{saved:''}}
+    const failed=item({status:'failed',position:null,model:'openai|gpt-6.2-sol',error:'boom'})
+    const held=item({job_id:8,key:'',document:null,status:'blocked',position:null,model:'openai|gpt-6.2-sol',error:'Requirements analysis failed: x'})
+    const plain=item({job_id:9,status:'failed',position:null,model:'',error:'boom'})
+    const html=view({data:{concurrency:1,items:[failed,held,plain]}},{models,onRetryWith:()=>{}})
+    expect(html).toContain('Failed with GPT 6.2 Sol')
+    expect(html).toContain('Ran on GPT 6.2 Sol')
+    expect(html.match(/Failed with|Ran on/g)?.length).toBe(2)
+    expect(html).toContain('Retry with (CVs &amp; letters)')
+    expect(view({data:{concurrency:1,items:[{...failed,model:'x|unlisted'}]}})).toContain('Failed with unlisted')
+  })
 })
