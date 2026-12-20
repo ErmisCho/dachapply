@@ -74,3 +74,31 @@ def test_the_models_endpoint_says_what_each_switch_resolves_to(client, owner):
 def test_a_failure_names_the_model_that_failed():
     exc = cv_generator._provider_failure('Engine protocol predict request returned 400', provider='lmstudio', model='qwen/qwen4-35b-a3b')
     assert exc.summary == 'LM Studio qwen/qwen4-35b-a3b could not complete the request.'
+
+
+def _row(owner, kind):
+    return next(item for item in application_prep.queue_state(owner)['items'] if item['status'] == kind)
+
+
+def test_a_failed_document_row_carries_the_model_it_ran_with(owner):
+    job = _job(owner)
+    application_prep._save(job, owner.pk, lambda prep: prep.update(
+        model={'provider': 'lmstudio', 'model': 'qwen/qwen4-35b-a3b', 'effort': '', 'speed': ''},
+        variants={'cv-de': {'document': 'cv', 'language': 'de', 'status': 'failed', 'task_id': '', 'error': 'x', 'files': {}}}))
+    assert _row(owner, 'failed')['model'] == 'lmstudio|qwen/qwen4-35b-a3b'
+
+
+def test_a_failed_fit_analysis_records_the_model_that_ran_and_its_blocked_row_carries_it(owner, client, tasks, fetch, model, monkeypatch, django_capture_on_commit_callbacks):
+    monkeypatch.setattr(application_prep, 'available_model_options', lambda: [SOL])
+    model['answers'] = [RuntimeError('boom')]
+    job = _add(client, django_capture_on_commit_callbacks)
+    assert application_prep._state(job, owner)['pipeline']['model'] == 'openai|gpt-6.2-sol'
+    assert _row(owner, 'blocked')['model'] == 'openai|gpt-6.2-sol'
+
+
+def test_a_failed_requirements_analysis_row_names_the_model_that_ran(client, owner, generator, monkeypatch, django_capture_on_commit_callbacks):
+    from jobradar.tests.test_application_prep import _model as _requirements_model
+    calls = _requirements_model(monkeypatch, cv_generator.RecoverableGenerationError('Quota exceeded.'))
+    _move(client, _job(owner, requirements={}), 'to_apply', django_capture_on_commit_callbacks)
+    (_, provider, model, _), = calls
+    assert _row(owner, 'blocked')['model'] == f'{provider}|{model}'

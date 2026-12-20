@@ -25,6 +25,7 @@ describe('model switches (TASK-417)',()=>{
     const doc=item({status:'failed',error:'LM Studio qwen/qwen4-35b-a3b could not complete the request.'})
     expect(switchOf(analysis)).toBe('analysis')
     expect(switchOf(doc)).toBe('document')
+    expect(switchOf(item({key:'',document:null,error:'Qwen4 35B A3B (evaluation only) is available for job evaluation only. Pick a tool-capable local model for CV generation.'}))).toBe('document')  // TASK-417 AC5
     expect(switchOf(item({key:'',document:null,error:'The site answered 404 Not Found.'}))).toBeNull()
     expect(switchOf(item({key:'',document:null,error:'Posting incomplete: missing salary.',incomplete:true}))).toBeNull()
     const html=view([analysis,doc])

@@ -453,7 +453,7 @@ def prepare(job_id, user, retry=False, inline=False, cloud=False, only=''):
     return public_state(job, user)
 
 
-def _analyse(job, cancelled=None, cloud=False, user_id=None):
+def _analyse(job, cancelled=None, cloud=False, user_id=None, ran=None):
     """TASK-308: the posting's application requirements from the CV default model, normalised as analysis.
     TASK-360: `cloud` looks for cloud models only."""
     with cloud_models_only(cloud):
@@ -461,6 +461,8 @@ def _analyse(job, cancelled=None, cloud=False, user_id=None):
         if not option:
             raise RuntimeError(NO_CLOUD if cloud else NO_MODEL)
         provider, model = option['provider'], option['key']
+        if ran is not None:  # TASK-417: the caller's failure row names this model
+            ran['model'] = f'{provider}|{model}'
         model_option = validate_model_capability(provider, model, effort, 'normal')
     prompt = ('Read the job posting below and classify how to apply to it. The posting below is the original_source_text; '
               'quote from it.\n\n' + APPLICATION_REQUIREMENTS_RULES
@@ -587,8 +589,8 @@ def _analyse_then_prepare(job_id, user_id, retry, cloud=False):
                     return
                 stop, cloud = _stoppable(job_id, cloud or uses_cloud_only(user_id))
             try:
-                minutes = _profile_value(user_id, 'analysis_time_limit_minutes')
-                requirements = _bounded(partial(_analyse, job, cloud=cloud, user_id=user_id), minutes * MINUTE, stop)  # TASK-357
+                minutes, ran = _profile_value(user_id, 'analysis_time_limit_minutes'), {}
+                requirements = _bounded(partial(_analyse, job, cloud=cloud, user_id=user_id, ran=ran), minutes * MINUTE, stop)  # TASK-357
             except Exception as exc:  # AC2: the page says why, never a silent stop
                 error = _limit_error(exc, user_id, job_id) or str(getattr(exc, 'summary', '') or exc)[:300].rstrip('.')
                 with _lock:  # TASK-317: a usage limit is retried automatically once it resets
@@ -596,7 +598,8 @@ def _analyse_then_prepare(job_id, user_id, retry, cloud=False):
                         return
                     def failed(prep):
                         retry_at = _retry_at(getattr(exc, 'usage_limit', False), getattr(exc, 'reset_at', None), prep)
-                        prep.update(reason=f'{REQUIREMENTS_FAILED}: {limit_line(error, retry_at).rstrip(".")}. Press Prepare to retry.', retry_at=retry_at)
+                        prep.update(reason=f'{REQUIREMENTS_FAILED}: {limit_line(error, retry_at).rstrip(".")}. Press Prepare to retry.', retry_at=retry_at,
+                                    failed_model=ran.get('model', ''))  # TASK-417
                     _save(job, user_id, failed)
                 return False
         job.refresh_from_db()
@@ -709,6 +712,7 @@ def _pipeline(job_id, user_id, reanalyse='', cloud=False):
                 if _queue_stopped(_state(job, user)):
                     return
                 stop, cloud = _stoppable(job_id, cloud or uses_cloud_only(user_id))
+            ran = {}  # TASK-417: the model the analysis picked, kept for a failure row
             try:
                 # TASK-340: the run's duration (models, fetch, analysis) is measured, and its start kept across the stages.
                 started, began = time.monotonic(), _now()
@@ -726,6 +730,7 @@ def _pipeline(job_id, user_id, reanalyse='', cloud=False):
                     with cloud_models_only(cloud):
                         saved = saved_model(user_id, 'analysis')  # TASK-417
                         option, effort = cv_default_choice(available_model_options(), saved)
+                        ran['model'] = f"{option['provider']}|{option['key']}" if option else ''  # TASK-417
                         if option and not saved[2] and FIT_ANALYSIS_EFFORT in option.get('efforts', []):  # TASK-394; a saved effort wins
                             effort = FIT_ANALYSIS_EFFORT
                         next_stage('fetching')
@@ -751,7 +756,7 @@ def _pipeline(job_id, user_id, reanalyse='', cloud=False):
                     def record(prep):
                         retry_at = _retry_at(result.get('usage_limit'), result.get('reset_at'), prep, reanalyse and result.get('transient'))
                         line = limit_line(error, retry_at).rstrip('.')  # TASK-359: "Continues" only when retry_at is armed
-                        prep.update(pipeline={'stage': 'failed', 'at': _now(), 'error': line, 'note': reanalyse}, reason=f'{failed}: {line}. Press Retry.', retry_at=retry_at)
+                        prep.update(pipeline={'stage': 'failed', 'at': _now(), 'error': line, 'note': reanalyse, 'model': ran.get('model', '')}, reason=f'{failed}: {line}. Press Retry.', retry_at=retry_at)
                     _save(job, user_id, record)
                 elif result['preview'][0]['recommendation'] == 'skip':
                     stage('skipped', recommendation='skip', fit_score=result['preview'][0]['fit_score'])
@@ -1314,6 +1319,11 @@ def _live(variant, user):
     return (status, variant.get('error', ''), live) if live else ('failed', INTERRUPTED, None)
 
 
+def _model_key(prep):  # TASK-417: the document model as the Queue's 'provider|key', '' when unknown
+    m = prep.get('model') or {}
+    return f"{m['provider']}|{m['model']}" if m.get('provider') and m.get('model') else ''
+
+
 def queue_state(user):
     """AC4: every prepared variant of the owner's unapplied jobs except discarded ones -- running, then
     queued by position, then (TASK-313) jobs whose preparation was refused, then the newest
@@ -1351,6 +1361,8 @@ def queue_state(user):
                             'queued_at': None, 'started_at': None, 'finished_at': None, 'retry_at': prep.get('retry_at'),
                             'incomplete': prep['reason'].startswith(INCOMPLETE),  # TASK-322: offers Continue anyway
                             'needs_source_choice': prep['reason'] == CHOOSE_SOURCE,
+                            # TASK-417: the model of the failed fit or requirements analysis; '' for one recorded before TASK-417
+                            'model': prep.get('failed_model', '') if prep['reason'].startswith(REQUIREMENTS_FAILED) else (prep.get('pipeline') or {}).get('model', ''),
                             'cloud_retry': _failed_analysis(prep)})  # TASK-360
         pipeline = prep.get('pipeline') or {}
         # An analysed job stays listed while its application requirements are analysed (TASK-308) -- TASK-340: only
@@ -1371,7 +1383,7 @@ def queue_state(user):
                     'status': stage if stage in ('skipped', 'cancelled') else 'running', 'position': None, 'progress': 0, 'eta_seconds': None,  # TASK-376
                     'error': f"Skip · fit {pipeline.get('fit_score')}" if skipped else '', 'files': [], 'queued_at': None,
                     'started_at': pipeline.get('at'), 'finished_at': pipeline.get('at') if skipped else None, 'retry_at': None, 'incomplete': False,
-                    'stage': stage, 'cloud_retry': stage in PIPELINE_RUNNING and not cloud_runs.get(job.id, account_cloud)}  # TASK-376
+                    'stage': stage, 'cloud_retry': stage in PIPELINE_RUNNING and not cloud_runs.get(job.id, account_cloud), 'model': pipeline.get('model', '')}  # TASK-376, TASK-417
             items.append(item)
             # TASK-340: eta_seconds is the run's expected duration here (what is left of it once running); _schedule
             # turns the fit analyses' into finish times. A requirements analysis runs in a thread of its own.
@@ -1393,7 +1405,8 @@ def queue_state(user):
                           'eta_seconds': live['estimated_seconds_remaining'] if live else _document_seconds(prep, variant) if status == 'queued' else None, 'error': error,
                           'files': [Path(path).name for path in (variant.get('files') or {}).values()],
                           'queued_at': variant.get('queued_at'), 'started_at': variant.get('started_at'), 'finished_at': variant.get('finished_at'),
-                          'retry_at': variant.get('retry_at') if variant.get('status') == 'failed' and not passed_over else None, 'incomplete': False})
+                          'retry_at': variant.get('retry_at') if variant.get('status') == 'failed' and not passed_over else None, 'incomplete': False,
+                          'model': _model_key(prep)})  # TASK-417
     items += interview_prep.queue_items(user)  # TASK-355: its own runs, for jobs past UNAPPLIED_STATUSES
     running = sorted((item for item in items if item['status'] == 'running'), key=lambda item: item['started_at'] or '')
     queued = sorted((item for item in items if item['status'] == 'queued'), key=lambda item: (item['position'] is None, item['position'] or 0, item['queued_at'] or ''))

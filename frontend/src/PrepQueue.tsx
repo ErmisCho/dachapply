@@ -2,7 +2,7 @@
 // what was produced and what failed -- and the owner's controls over it. One module-level store feeds both
 // this page and the navbar's count, so being on the page costs no second poll. No DOM in the test suite
 // (TASK-177), so the store is plain functions and the page is a pure view of its snapshot.
-import {useSyncExternalStore} from 'react'
+import {useEffect,useRef,useState,useSyncExternalStore} from 'react'
 import {Link} from 'react-router-dom'
 import {api} from './api/client'
 import {about,timeLeft} from './applicationPrep'
@@ -10,7 +10,8 @@ import {ModelSelect,SWITCH_LABELS,saveSwitch,useModels,type ModelsData,type Swit
 
 // TASK-325: 'skipped' is the automatic pipeline's skip verdict (document null), listed under Done.
 export type QueueStatus='queued'|'running'|'blocked'|'ready'|'skipped'|'failed'|'cancelled'
-export type QueueItem={job_id:number;company:string;title:string;job_status:string;key:string;label:string;document:'cv'|'letter'|'message'|null;language:string|null;status:QueueStatus;position:number|null;progress:number;eta_seconds:number|null;error:string;files:string[];queued_at:string|null;started_at:string|null;finished_at:string|null;retry_at:string|null;incomplete?:boolean;stage?:string;cloud_retry?:boolean;needs_source_choice?:boolean}
+export type QueueItem={job_id:number;company:string;title:string;job_status:string;key:string;label:string;document:'cv'|'letter'|'message'|null;language:string|null;status:QueueStatus;position:number|null;progress:number;eta_seconds:number|null;error:string;files:string[];queued_at:string|null;started_at:string|null;finished_at:string|null;retry_at:string|null;incomplete?:boolean;stage?:string;cloud_retry?:boolean;needs_source_choice?:boolean;model?:string}
+// TASK-418: model is 'provider|key' of the model that ran the row, '' when unknown.
 // TASK-360: stage is a pipeline row's step ('models' = Finding models); cloud_retry offers "Use cloud models only this time".
 // TASK-340: the server's estimate from measured durations -- finished today of the total, and the time left.
 export type QueueSummary={done:number;total:number;analyses_left:number;documents_left:number;seconds_left:number}
@@ -72,52 +73,74 @@ const retries=(item:QueueItem)=>{if(!item.retry_at||item.error?.includes(' limit
   return <p className="text-xs text-slate-600">{`Retries automatically at ${pad(d.getHours())}:${pad(d.getMinutes())}`}</p>}
 
 // TASK-417: which switch a failed row's model came from; null when the failure is not a model's (a 404, an incomplete posting).
-export const switchOf=(item:QueueItem):SwitchKind|null=>/^(Re-a|A)nalysis failed/.test(item.error)?'analysis':/^Requirements analysis failed/.test(item.error)||(item.document&&item.status!=='cancelled')?'document':null
+export const switchOf=(item:QueueItem):SwitchKind|null=>/^(Re-a|A)nalysis failed/.test(item.error)?'analysis':/^Requirements analysis failed| is available for job evaluation only\./.test(item.error)||(item.document&&item.status!=='cancelled')?'document':null
 
-function Job({item}:{item:QueueItem}){return <Link className="break-words text-slate-600 underline-offset-2 hover:underline" to={`/jobs/${item.job_id}`}>{item.company} — {item.title}</Link>}
+// TASK-418: one list, a status dot plus word per row, one primary action, the rest in a row menu.
+const STATUS:Record<QueueStatus,[string,string]>={running:['Running','bg-blue-500'],queued:['Queued','bg-slate-400'],blocked:['Blocked','bg-amber-500'],failed:['Failed','bg-red-500'],cancelled:['Cancelled','bg-slate-400'],ready:['Ready','bg-green-500'],skipped:['Skipped','bg-slate-400']}
 
-function Section({title,items,children}:{title:string;items:QueueItem[];children:(item:QueueItem)=>any}){
-  if(!items.length)return null
-  return <section className="rounded bg-white p-4 shadow-sm" aria-label={title}><h2 className="font-semibold">{title} <span className="text-sm font-normal text-slate-500">({items.length})</span></h2>
-    <ul className="mt-2 grid gap-2 text-sm">{items.map(item=><li key={`${item.job_id}:${item.key}`} className="min-w-0 rounded border border-slate-100 p-2">{children(item)}</li>)}</ul></section>
-}
+function Job({item}:{item:QueueItem}){return <Link className="min-w-0 break-words text-slate-600 underline-offset-2 hover:underline" to={`/jobs/${item.job_id}`}>{item.company} — {item.title}</Link>}
 
-export function QueueView({snap,onAction=queueAction,models=null,onSwitch,onRetryWith}:{snap:QueueSnapshot;onAction?:(item:QueueItem,action:QueueAction)=>void;models?:ModelsData|null;onSwitch?:(kind:SwitchKind,value:string)=>void;onRetryWith?:(item:QueueItem,kind:SwitchKind,value:string)=>void}){
+// Native details: Enter/Space opens; Escape and an outside click close it, Escape returns focus to the button.
+function Menu({children}:{children:any}){const ref=useRef<HTMLDetailsElement>(null);const[open,setOpen]=useState(false)
+  useEffect(()=>{if(!open)return;const f=(e:MouseEvent)=>{if(ref.current&&!ref.current.contains(e.target as Node))ref.current.open=false};document.addEventListener('mousedown',f);return()=>document.removeEventListener('mousedown',f)},[open])
+  const close=()=>{if(ref.current)ref.current.open=false}
+  return <details ref={ref} className="relative" onToggle={e=>setOpen(e.currentTarget.open)} onKeyDown={e=>{if(e.key==='Escape'&&open){close();e.currentTarget.querySelector('summary')?.focus()}}}>
+    <summary role="button" aria-haspopup="menu" aria-expanded={open} aria-label="More actions" className="btn-muted cursor-pointer list-none select-none [&::-webkit-details-marker]:hidden"><span aria-hidden="true">…</span></summary>
+    <div role="menu" onClick={close} className="absolute right-0 z-10 mt-1 grid w-max min-w-44 max-w-[calc(100vw-2rem)] gap-1 rounded border border-slate-200 bg-white p-1 shadow-lg dark:border-white/10">{children}</div></details>}
+
+export function QueueView({snap,onAction=queueAction,models=null,onSwitch,onRetryWith,doneOpen=false}:{snap:QueueSnapshot;onAction?:(item:QueueItem,action:QueueAction)=>void;models?:ModelsData|null;onSwitch?:(kind:SwitchKind,value:string)=>void;onRetryWith?:(item:QueueItem,kind:SwitchKind,value:string)=>void;doneOpen?:boolean}){
+  const[showDone,setShowDone]=useState(doneOpen)
   const items=snap.data?.items||[]
   const of=(...statuses:QueueStatus[])=>items.filter(i=>statuses.includes(i.status))
-  const button=(item:QueueItem,action:QueueAction)=>{const id=actionId(item,action);const busy=snap.busy.includes(id)
-    return <button type="button" className={action==='cancel'?'btn-danger':'btn-muted'} disabled={busy||(action==='first'&&item.position===1)} aria-busy={busy||undefined} onClick={()=>onAction(item,action)}>{ACTIONS[action]}</button>}
+  const button=(item:QueueItem,action:QueueAction,menu=false)=>{const id=actionId(item,action);const busy=snap.busy.includes(id)
+    return <button type="button" role={menu?'menuitem':undefined} className={`${action==='cancel'?'btn-danger':'btn-muted'}${menu?' w-full justify-start':''}`} disabled={busy||(action==='first'&&item.position===1)} aria-busy={busy||undefined} onClick={()=>onAction(item,action)}>{ACTIONS[action]}</button>}
   // TASK-417: pick another model for this row; it becomes the saved choice and the row is retried with it.
-  const retryWith=(item:QueueItem)=>{const kind=switchOf(item);return kind&&models&&onRetryWith?<div className="mt-1 max-w-xs"><ModelSelect kind={kind} data={models} value={models[kind].saved} label={`Retry with (${SWITCH_LABELS[kind]})`} onChange={v=>onRetryWith(item,kind,v)}/></div>:null}
+  const retryWith=(item:QueueItem)=>{const kind=switchOf(item);return kind&&models&&onRetryWith?<div className="mt-1 [&_label]:flex [&_label]:flex-wrap [&_label]:items-center [&_label]:gap-2 [&_label]:text-xs [&_label]:font-normal [&_label]:text-slate-500 [&_select]:mt-0 [&_select]:w-auto [&_select]:py-1 [&_select]:text-xs"><ModelSelect kind={kind} data={models} value={models[kind].saved} label={`Retry with (${SWITCH_LABELS[kind]})`} onChange={v=>onRetryWith(item,kind,v)}/></div>:null}
+  // TASK-417 AC5: the model a failed or blocked row ran on, when the row is a model's and the server knows it.
+  const ranOn=(item:QueueItem)=>{if(!item.model||!switchOf(item))return null;const label=models?.models.find(m=>`${m.provider}|${m.key}`===item.model)?.label||item.model.split('|')[1]
+    return <p className="text-xs text-slate-500">{item.status==='failed'?'Failed with':'Ran on'} {label}</p>}
   const failure=(item:QueueItem)=>snap.failed?.id.startsWith(`${item.job_id}:${item.key}:`)?<div className="field-error-message mt-1" role="alert"><span className="field-error-icon" aria-hidden="true">!</span><span>{snap.failed.detail}</span></div>:null
+  const actions=(item:QueueItem)=>{const live=item.key!=='interview-prep'   // TASK-375 TASK-376
+    const A=(a:QueueAction)=>button(item,a,true)
+    switch(item.status){
+      case 'running':return {primary:item.cloud_retry?button(item,'cloud'):null,menu:live?[A('cancel'),A('skip')]:[]}
+      case 'queued':return {primary:null,menu:[A('first'),A('cancel'),A('skip')]}
+      case 'blocked':return {primary:item.needs_source_choice?<Link className="btn-muted" to={`/jobs/${item.job_id}#job-text`}>Choose job text</Link>:button(item,'retry'),menu:[item.incomplete&&A('continue'),item.cloud_retry&&A('cloud'),A('skip')]}
+      case 'failed':return {primary:button(item,'retry'),menu:[]}
+      case 'cancelled':return {primary:button(item,'restart'),menu:[]}
+      default:return {primary:<Link className="btn-muted" to={`/jobs/${item.job_id}`}>Review</Link>,menu:[]}}}
+  const meta=(item:QueueItem)=>{switch(item.status){
+    case 'running':return <>{item.document&&<><progress className="mt-1 block h-2 w-full appearance-none overflow-hidden rounded-full bg-slate-200 dark:bg-white/10 [&::-moz-progress-bar]:bg-blue-500 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-blue-500" max={100} value={item.progress} aria-label={`${item.label} progress`}/>
+      <p className="text-xs text-slate-500">{Math.round(item.progress)}%{item.eta_seconds?` · ${timeLeft(item.eta_seconds)}`:''}</p></>}
+      {!item.document&&item.eta_seconds!=null&&<p className="text-xs text-slate-500">{item.stage==='models'&&item.started_at?`${elapsed(item.started_at)} so far · `:''}{about(item.eta_seconds)} left</p>}</>
+    case 'queued':return item.eta_seconds!=null?<p className="text-xs text-slate-500">Ready in {about(item.eta_seconds)}</p>:null
+    case 'blocked':return <>{ranOn(item)}<p className="text-xs text-red-700">{item.error}</p>{retries(item)}{retryWith(item)}</>
+    case 'failed':return <>{ranOn(item)}<p className="text-xs text-red-700">{item.error||'unknown error'}</p>{retries(item)}{retryWith(item)}</>
+    case 'cancelled':return retries(item)
+    default:return <>{item.status==='skipped'&&<p className="text-xs text-slate-600">{item.error}</p>}
+      {item.files.length>0&&<ul className="mt-1 break-all text-xs text-slate-600">{item.files.map(f=><li key={f}>{f}</li>)}</ul>}
+      {item.finished_at&&<p className="text-xs text-slate-500">Finished {when(item.finished_at)}</p>}</>}}
+  const row=(item:QueueItem)=>{const[word,dot]=STATUS[item.status];const{primary,menu}=actions(item);const more=menu.filter(Boolean)
+    return <li key={`${item.job_id}:${item.key}`} className="min-w-0 py-2.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600"><span className={`h-2 w-2 rounded-full ${dot}`} aria-hidden="true"/>{word}{item.status==='queued'&&` #${item.position}`}</span>
+        <span className="font-medium">{item.label}</span><Job item={item}/>
+        <span className="ml-auto flex items-center gap-1">{primary}{more.length>0&&<Menu>{more}</Menu>}</span></div>
+      {meta(item)}{failure(item)}</li>}
+  const group=(title:string,list:QueueItem[],extra?:any)=>list.length?<section key={title} aria-label={title} className="px-4 py-2">
+    {extra||<h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">{title} <span className="font-normal">({list.length})</span></h2>}
+    {(!extra||showDone)&&<ul className="divide-y divide-slate-100 text-sm dark:divide-white/10">{list.map(row)}</ul>}</section>:null
+  const done=of('ready','skipped')
   return <main className="mx-auto max-w-4xl space-y-4 px-4 py-6">
-    <div><h1 className="text-xl font-semibold">Document queue</h1>{snap.data&&<p className="text-sm text-slate-500">Up to {snap.data.concurrency} document{snap.data.concurrency===1?' is':'s are'} prepared at a time.</p>}</div>
-    {/* TASK-417 */}{models&&onSwitch&&<section className="rounded bg-white p-4 shadow-sm" aria-label="Models"><div className="grid gap-3 md:grid-cols-2">{(['document','analysis'] as SwitchKind[]).map(kind=><ModelSelect key={kind} kind={kind} data={models} value={models[kind].saved} onChange={v=>onSwitch(kind,v)}/>)}</div>
-      <p className="mt-1 text-xs text-slate-500">Saved for the queue. A usage limit on Codex or Claude switches to the other one automatically.</p></section>}
+    <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2"><div><h1 className="text-xl font-semibold">Document queue</h1>{snap.data&&<p className="text-xs text-slate-500">Up to {snap.data.concurrency} document{snap.data.concurrency===1?' is':'s are'} prepared at a time.</p>}</div>
+      {/* TASK-417 */}{models&&onSwitch&&<div className="flex flex-wrap items-end gap-3 text-xs text-slate-500" aria-label="Models" title="A usage limit on Codex or Claude switches to the other one automatically.">{(['document','analysis'] as SwitchKind[]).map(kind=><ModelSelect key={kind} kind={kind} data={models} value={models[kind].saved} onChange={v=>onSwitch(kind,v)}/>)}</div>}</div>
+    {models&&onSwitch&&<p className="-mt-3 text-xs text-slate-500">A usage limit on Codex or Claude switches to the other one automatically.</p>}
     {/* TASK-377 */}{snap.data?.paused&&<p role="status" className="text-sm text-amber-800">Provider limit affecting all jobs. Resumes {when(snap.data.paused.resume_at)}.</p>}
     {snap.error&&<div className="field-error-message" role="alert"><span className="field-error-icon" aria-hidden="true">!</span><span>{snap.error}</span></div>}
     {!snap.data&&!snap.error&&<p className="text-slate-500">Loading…</p>}
     {snap.data&&!items.length&&<p className="text-sm text-slate-600">Nothing in the queue. Documents are queued automatically once a job is analysed as apply or maybe.</p>}
-    <Section title="Running" items={of('running')}>{item=><>
-      <div className="flex flex-wrap items-baseline gap-x-2"><span className="font-medium">{item.label}</span><Job item={item}/></div>
-      {item.document&&<><progress className="mt-1 block h-2 w-full appearance-none overflow-hidden rounded-full bg-slate-200 dark:bg-white/10 [&::-moz-progress-bar]:bg-blue-500 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-blue-500" max={100} value={item.progress} aria-label={`${item.label} progress`}/>
-      <p className="text-xs text-slate-500">{Math.round(item.progress)}%{item.eta_seconds?` · ${timeLeft(item.eta_seconds)}`:''}</p></>}
-      {!item.document&&item.eta_seconds!=null&&<p className="text-xs text-slate-500">{item.stage==='models'&&item.started_at?`${elapsed(item.started_at)} so far · `:''}{about(item.eta_seconds)} left</p>}
-      {/* TASK-375 TASK-376 */}{item.key!=='interview-prep'&&<div className="mt-1 flex gap-1">{button(item,'cancel')}{button(item,'skip')}</div>}{item.cloud_retry&&<div className="mt-1">{button(item,'cloud')}</div>}{failure(item)}</>}</Section>
-    <Section title="Queued" items={of('queued')}>{item=><>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-medium">#{item.position} {item.label}</span><Job item={item}/><span className="ml-auto flex gap-1">{/* TASK-375 */}{button(item,'first')}{button(item,'cancel')}{button(item,'skip')}</span></div>
-      {item.eta_seconds!=null&&<p className="text-xs text-slate-500">Ready in {about(item.eta_seconds)}</p>}{failure(item)}</>}</Section>
-    <Section title="Blocked" items={of('blocked')}>{item=><>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-medium">{item.label}</span><Job item={item}/><span className="ml-auto flex gap-1">{item.needs_source_choice?<Link className="btn-muted" to={`/jobs/${item.job_id}#job-text`}>Choose job text</Link>:button(item,'retry')}{item.incomplete&&button(item,'continue')}{item.cloud_retry&&button(item,'cloud')}{/* TASK-375 */}{button(item,'skip')}</span></div>
-      <p className="text-xs text-red-700">{item.error}</p>{retries(item)}{retryWith(item)}{failure(item)}</>}</Section>
-    <Section title="Done" items={of('ready','skipped')}>{item=><>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-medium">{item.label}</span><Job item={item}/><Link className="btn-muted ml-auto" to={`/jobs/${item.job_id}`}>Review</Link></div>
-      {item.status==='skipped'&&<p className="text-xs text-slate-600">{item.error}</p>}
-      {item.files.length>0&&<ul className="mt-1 break-all text-xs text-slate-600">{item.files.map(f=><li key={f}>{f}</li>)}</ul>}
-      {item.finished_at&&<p className="text-xs text-slate-500">Finished {when(item.finished_at)}</p>}</>}</Section>
-    <Section title="Failed / cancelled" items={of('failed','cancelled')}>{item=><>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-medium">{item.label}</span><Job item={item}/><span className="ml-auto">{/* TASK-376 */}{button(item,item.status==='cancelled'?'restart':'retry')}</span></div>
-      <p className={item.status==='cancelled'?'text-xs text-slate-600':'text-xs text-red-700'}>{item.status==='cancelled'?'Cancelled':`Failed: ${item.error||'unknown error'}`}</p>{retries(item)}{item.status==='failed'&&retryWith(item)}{failure(item)}</>}</Section>
+    {items.length>0&&<div className="divide-y divide-slate-100 rounded bg-white py-1 shadow-sm dark:divide-white/10">
+      {group('Needs attention',of('blocked','failed','cancelled'))}{group('Running',of('running'))}{group('Queued',of('queued'))}
+      {group('Done',done,<h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500"><button type="button" className="inline-flex items-center gap-1 bg-transparent p-0 font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-800" aria-expanded={showDone} onClick={()=>setShowDone(!showDone)}><span aria-hidden="true">{showDone?'▾':'▸'}</span>Done <span className="font-normal">({done.length})</span></button></h2>)}</div>}
   </main>
 }
 
