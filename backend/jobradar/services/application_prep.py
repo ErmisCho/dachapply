@@ -315,7 +315,8 @@ def _start(job_id, user_id, key):
         options['name_suffix'] = suffix
 
     finished = partial(_finish, job_id, user_id, key)
-    _save(job, user_id, lambda prep: prep['variants'][key].update(status='running', task_id='', started_at=_now()))
+    _save(job, user_id, lambda prep: prep['variants'][key].update(status='running', task_id='', started_at=_now(), model=_model_key(prep)))  # TASK-417
+    # shortcut: a TASK-416 switch inside the task is not passed back, so its row names the first model; plumb exc.ran through cv_tasks if that misleads
     _running += 1
     try:
         # Read when it starts, not when it was queued, so a variant that waited uses the current profile.
@@ -461,13 +462,13 @@ def _analyse(job, cancelled=None, cloud=False, user_id=None, ran=None):
         if not option:
             raise RuntimeError(NO_CLOUD if cloud else NO_MODEL)
         provider, model = option['provider'], option['key']
-        if ran is not None:  # TASK-417: the caller's failure row names this model
-            ran['model'] = f'{provider}|{model}'
         model_option = validate_model_capability(provider, model, effort, 'normal')
     prompt = ('Read the job posting below and classify how to apply to it. The posting below is the original_source_text; '
               'quote from it.\n\n' + APPLICATION_REQUIREMENTS_RULES
               + '\n\nReturn only a JSON object: {' + APPLICATION_REQUIREMENTS_SCHEMA_FIELD + '}\n\nJob posting:\n' + job.source_text)
     started = time.monotonic()
+    if ran is not None:  # TASK-417: the caller's failure row names the model, once it is really called
+        ran['model'] = f'{provider}|{model}'
     with tempfile.TemporaryDirectory(prefix='dachapply-requirements-') as workdir:
         data = run_structured_model(prompt, REQUIREMENTS_SCHEMA, provider, model, effort, 'normal', workdir=workdir, model_option=model_option, cancelled=cancelled)
     requirements = normalize_application_requirements((data or {}).get('application_requirements'), job, source='analysis')
@@ -588,8 +589,9 @@ def _analyse_then_prepare(job_id, user_id, retry, cloud=False):
                 if _queue_stopped(_state(job, user)):
                     return
                 stop, cloud = _stoppable(job_id, cloud or uses_cloud_only(user_id))
+            ran = {}  # TASK-417: the model the requirements analysis called, kept for a failure row
             try:
-                minutes, ran = _profile_value(user_id, 'analysis_time_limit_minutes'), {}
+                minutes = _profile_value(user_id, 'analysis_time_limit_minutes')
                 requirements = _bounded(partial(_analyse, job, cloud=cloud, user_id=user_id, ran=ran), minutes * MINUTE, stop)  # TASK-357
             except Exception as exc:  # AC2: the page says why, never a silent stop
                 error = _limit_error(exc, user_id, job_id) or str(getattr(exc, 'summary', '') or exc)[:300].rstrip('.')
@@ -599,7 +601,7 @@ def _analyse_then_prepare(job_id, user_id, retry, cloud=False):
                     def failed(prep):
                         retry_at = _retry_at(getattr(exc, 'usage_limit', False), getattr(exc, 'reset_at', None), prep)
                         prep.update(reason=f'{REQUIREMENTS_FAILED}: {limit_line(error, retry_at).rstrip(".")}. Press Prepare to retry.', retry_at=retry_at,
-                                    failed_model=ran.get('model', ''))  # TASK-417
+                                    failed_model=getattr(exc, 'ran', '') or ran.get('model', ''))  # TASK-417: a TASK-416 switch names its model
                     _save(job, user_id, failed)
                 return False
         job.refresh_from_db()
@@ -730,12 +732,12 @@ def _pipeline(job_id, user_id, reanalyse='', cloud=False):
                     with cloud_models_only(cloud):
                         saved = saved_model(user_id, 'analysis')  # TASK-417
                         option, effort = cv_default_choice(available_model_options(), saved)
-                        ran['model'] = f"{option['provider']}|{option['key']}" if option else ''  # TASK-417
                         if option and not saved[2] and FIT_ANALYSIS_EFFORT in option.get('efforts', []):  # TASK-394; a saved effort wins
                             effort = FIT_ANALYSIS_EFFORT
                         next_stage('fetching')
                         fetch_missing_sources([job])
                         next_stage('analysing')
+                        ran['model'] = f"{option['provider']}|{option['key']}" if option else ''  # TASK-417: called now, not while fetching
                         return option, effort, (job_evaluator.evaluate_jobs([job.id], user, option['provider'], option['key'], effort, 'normal', commit=True, cancelled=cancelled)
                                                 if option else {'ok': False, 'errors': [NO_CLOUD if cloud else NO_MODEL]})
                 option, effort, result = _bounded(analyse, _profile_value(user_id, 'analysis_time_limit_minutes') * MINUTE, stop)
@@ -756,7 +758,7 @@ def _pipeline(job_id, user_id, reanalyse='', cloud=False):
                     def record(prep):
                         retry_at = _retry_at(result.get('usage_limit'), result.get('reset_at'), prep, reanalyse and result.get('transient'))
                         line = limit_line(error, retry_at).rstrip('.')  # TASK-359: "Continues" only when retry_at is armed
-                        prep.update(pipeline={'stage': 'failed', 'at': _now(), 'error': line, 'note': reanalyse, 'model': ran.get('model', '')}, reason=f'{failed}: {line}. Press Retry.', retry_at=retry_at)
+                        prep.update(pipeline={'stage': 'failed', 'at': _now(), 'error': line, 'note': reanalyse, 'model': result.get('ran') or ran.get('model', '')}, reason=f'{failed}: {line}. Press Retry.', retry_at=retry_at)
                     _save(job, user_id, record)
                 elif result['preview'][0]['recommendation'] == 'skip':
                     stage('skipped', recommendation='skip', fit_score=result['preview'][0]['fit_score'])
@@ -1406,7 +1408,7 @@ def queue_state(user):
                           'files': [Path(path).name for path in (variant.get('files') or {}).values()],
                           'queued_at': variant.get('queued_at'), 'started_at': variant.get('started_at'), 'finished_at': variant.get('finished_at'),
                           'retry_at': variant.get('retry_at') if variant.get('status') == 'failed' and not passed_over else None, 'incomplete': False,
-                          'model': _model_key(prep)})  # TASK-417
+                          'model': variant.get('model', '')})  # TASK-417: the attempt's own; '' before TASK-417
     items += interview_prep.queue_items(user)  # TASK-355: its own runs, for jobs past UNAPPLIED_STATUSES
     running = sorted((item for item in items if item['status'] == 'running'), key=lambda item: item['started_at'] or '')
     queued = sorted((item for item in items if item['status'] == 'queued'), key=lambda item: (item['position'] is None, item['position'] or 0, item['queued_at'] or ''))

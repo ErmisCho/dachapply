@@ -2113,6 +2113,7 @@ def run_structured_model(prompt, schema, provider, model, effort='default', spee
         except RecoverableGenerationError as second:
             if second.usage_limit:
                 raise exc from None
+            second.ran=f'{other}|{fallback_model}'  # TASK-417: the Queue names the model that failed, not the first one
             raise
 
 

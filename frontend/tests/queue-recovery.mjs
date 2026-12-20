@@ -96,6 +96,7 @@ fixtureTest('cloud retry and usage-limit recovery through real routes',async({pa
     await page.getByText('Finding models',{exact:true}).waitFor()
     await page.getByText(/\d+:\d{2} so far/).waitFor()
     await page.getByRole('button',{name:'Use cloud models only this time',exact:true}).click()
+    await page.getByRole('button',{name:/^Done \(\d+\)$/}).click()  // TASK-418: Done starts collapsed
     await page.getByRole('region',{name:'Done',exact:true}).getByText('Cloud fixture — Engineer').waitFor()
     assert.equal((await (await context.request.get(origin+'/api/profile/')).json()).use_cloud_models_only,false)
     command('release')
@@ -126,37 +127,44 @@ fixtureTest('cloud retry and usage-limit recovery through real routes',async({pa
 fixtureTest('queue Skip, Cancel and Restart',async({page,origin,command,messages,until,errors})=>{
   const stats=async()=>{const n=messages.filter(m=>m.stats).length;command('stats');await until(()=>messages.filter(m=>m.stats).length>n,'stats');return messages.filter(m=>m.stats).at(-1).stats}
   const row=(region,company)=>page.getByRole('region',{name:region,exact:true}).getByRole('listitem').filter({hasText:company})
+  // TASK-418: Cancel and Skip sit in the row's More actions menu; Done starts collapsed.
+  const act=async(item,name)=>{await item.getByRole('button',{name:'More actions',exact:true}).click();await item.getByRole('menuitem',{name,exact:true}).click()}
+  const done=async company=>until(async()=>{const toggle=page.getByRole('button',{name:/^Done \(\d+\)$/})
+    if(await toggle.count()&&await toggle.getAttribute('aria-expanded')==='false')await toggle.click().catch(()=>{})
+    return await row('Done',company).count()>0},`${company} done`)
   command('lenient');command('block')
   await page.goto(origin+'/queue')
   // 1. Cancel a running analysis, then Restart it.
   command('start:2')
   const running=row('Running','Cancel fixture')
-  await running.getByRole('button',{name:'Skip',exact:true}).waitFor()
-  await running.getByRole('button',{name:'Cancel',exact:true}).click()
-  const cancelled=row('Failed / cancelled','Cancel fixture')
+  await running.getByRole('button',{name:'More actions',exact:true}).waitFor()
+  await act(running,'Cancel')
+  const cancelled=row('Needs attention','Cancel fixture')
   await cancelled.getByText('Cancelled',{exact:true}).waitFor()
   command('release')  // lets the abandoned model discovery end, so the restart is not refused as "still stopping"
   const restart=cancelled.getByRole('button',{name:'Restart',exact:true})
   await until(async()=>{await restart.click().catch(()=>{});return (await stats()).eval_jobs.length>0},'restarted analysis ran')
-  await row('Done','Cancel fixture').waitFor()
-  assert.equal(await page.getByRole('region',{name:'Failed / cancelled',exact:true}).count(),0)
+  await done('Cancel fixture')
+  assert.equal(await page.getByRole('region',{name:'Needs attention',exact:true}).count(),0)
   // 2. Skip a running analysis: no model call follows.
   command('block');command('start:3')
   await until(async()=>(await stats()).skip_stage==='models','job 4 analysing');await page.reload()  // the idle page polls slowly
   const skipping=row('Running','Skip fixture')
-  await skipping.getByRole('button',{name:'Cancel',exact:true}).waitFor()
-  await skipping.getByRole('button',{name:'Skip',exact:true}).click()
+  await skipping.getByRole('button',{name:'More actions',exact:true}).waitFor()
+  await act(skipping,'Skip')
   await until(async()=>await page.getByText('Skip fixture').count()===0,'skipped job leaves the queue')  // job status becomes skipped
-  assert.equal(await page.getByRole('region',{name:'Blocked',exact:true}).count(),0)
+  assert.equal(await page.getByRole('region',{name:'Needs attention',exact:true}).count(),0)
   command('release');await new Promise(r=>setTimeout(r,1500))
   const before=await stats();assert.equal(before.eval_jobs.length,1,'a skipped job must make no further model call')
   // 3. Cancel the running letter, Restart it: the finished CV is not generated again.
   command('docs');await until(async()=>(await stats()).doc_calls.includes('letter-en'),'letter started');await page.reload()
   const letter=row('Running','Doc fixture').filter({hasText:/letter/i})
-  await letter.getByRole('button',{name:'Cancel',exact:true}).click()
-  const stopped=row('Failed / cancelled','Doc fixture')
+  await act(letter,'Cancel')
+  const stopped=row('Needs attention','Doc fixture')
   await stopped.getByRole('button',{name:'Restart',exact:true}).click()
-  await row('Done','Doc fixture').filter({hasText:/letter/i}).waitFor()
+  await until(async()=>{const toggle=page.getByRole('button',{name:/^Done \(\d+\)$/})
+    if(await toggle.count()&&await toggle.getAttribute('aria-expanded')==='false')await toggle.click().catch(()=>{})
+    return await row('Done','Doc fixture').filter({hasText:/letter/i}).count()>0},'letter done')
   assert.deepEqual((await stats()).doc_calls,['cv-en','letter-en','letter-en'])
   assert.deepEqual(errors,[])
 })

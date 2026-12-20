@@ -80,12 +80,15 @@ def _row(owner, kind):
     return next(item for item in application_prep.queue_state(owner)['items'] if item['status'] == kind)
 
 
-def test_a_failed_document_row_carries_the_model_it_ran_with(owner):
+def test_a_failed_document_row_keeps_the_model_its_own_attempt_ran_on(client, owner, generator, django_capture_on_commit_callbacks):
+    _one_german_letter(owner)
+    _save(owner, 'document', 'anthropic', 'sonnet', 'medium')
+    generator['fail'] = {'cv-de', 'cv-en'}
     job = _job(owner)
-    application_prep._save(job, owner.pk, lambda prep: prep.update(
-        model={'provider': 'lmstudio', 'model': 'qwen/qwen4-35b-a3b', 'effort': '', 'speed': ''},
-        variants={'cv-de': {'document': 'cv', 'language': 'de', 'status': 'failed', 'task_id': '', 'error': 'x', 'files': {}}}))
-    assert _row(owner, 'failed')['model'] == 'lmstudio|qwen/qwen4-35b-a3b'
+    _move(client, job, 'to_apply', django_capture_on_commit_callbacks)
+    # Codex review: the job's model changing later (another document prepared with B) must not relabel the failed CV
+    application_prep._save(job, owner.pk, lambda prep: prep.update(model={'provider': 'openai', 'model': 'gpt-6.1', 'effort': '', 'speed': ''}))
+    assert _row(owner, 'failed')['model'] == 'anthropic|sonnet'
 
 
 def test_a_failed_fit_analysis_records_the_model_that_ran_and_its_blocked_row_carries_it(owner, client, tasks, fetch, model, monkeypatch, django_capture_on_commit_callbacks):
@@ -102,3 +105,19 @@ def test_a_failed_requirements_analysis_row_names_the_model_that_ran(client, own
     _move(client, _job(owner, requirements={}), 'to_apply', django_capture_on_commit_callbacks)
     (_, provider, model, _), = calls
     assert _row(owner, 'blocked')['model'] == f'{provider}|{model}'
+
+
+def test_a_fit_analysis_that_fails_while_fetching_names_no_model(owner, client, tasks, fetch, model, monkeypatch, django_capture_on_commit_callbacks):
+    monkeypatch.setattr(application_prep, 'available_model_options', lambda: [SOL])
+    monkeypatch.setattr(application_prep, 'fetch_missing_sources', lambda jobs, **kw: (_ for _ in ()).throw(RuntimeError('site down')))
+    job = _add(client, django_capture_on_commit_callbacks)  # Codex review: no model was called, so none is named
+    assert application_prep._state(job, owner)['pipeline']['model'] == ''
+
+
+def test_a_requirements_analysis_switched_by_a_usage_limit_names_the_model_that_failed(client, owner, generator, monkeypatch, django_capture_on_commit_callbacks):
+    from jobradar.tests.test_application_prep import _model as _requirements_model
+    failed = cv_generator.RecoverableGenerationError('Claude failed.')
+    failed.ran = 'anthropic|opus'  # what run_structured_model sets when TASK-416's switched-to provider fails
+    _requirements_model(monkeypatch, failed)
+    _move(client, _job(owner, requirements={}), 'to_apply', django_capture_on_commit_callbacks)
+    assert _row(owner, 'blocked')['model'] == 'anthropic|opus'
