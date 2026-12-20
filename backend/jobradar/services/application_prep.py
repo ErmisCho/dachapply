@@ -316,7 +316,6 @@ def _start(job_id, user_id, key):
 
     finished = partial(_finish, job_id, user_id, key)
     _save(job, user_id, lambda prep: prep['variants'][key].update(status='running', task_id='', started_at=_now(), model=_model_key(prep)))  # TASK-417
-    # shortcut: a TASK-416 switch inside the task is not passed back, so its row names the first model; plumb exc.ran through cv_tasks if that misleads
     _running += 1
     try:
         # Read when it starts, not when it was queued, so a variant that waited uses the current profile.
@@ -358,6 +357,8 @@ def _finish(job_id, user_id, key, task_id):
                 error = '' if status == 'ready' else CANCELLED if status == 'cancelled' else task.get('error') or 'Stopped before it finished.'
                 reset_at = task.get('reset_at') and datetime.fromisoformat(task['reset_at'])
                 retry_at = _retry_at(status == 'failed' and task.get('usage_limit'), reset_at, variant)
+                if status == 'failed' and task.get('ran'):
+                    variant['model'] = task['ran']  # TASK-417: a switch inside the task names the model that failed
                 variant.update(task_id=task_id, status=status, files=files if status == 'ready' else {}, error=limit_line(error, retry_at),
                                finished_at=_now(), retry_at=retry_at)  # TASK-359: "Continues" only when retry_at is armed
                 chosen.append(_auto_select(job, prep))

@@ -4,7 +4,7 @@ from unittest.mock import patch
 import pytest
 
 from jobradar.models import UserProfile
-from jobradar.services import application_prep, cv_generator, job_evaluator
+from jobradar.services import application_prep, cv_generator, cv_tasks, job_evaluator
 from jobradar.services.cv_generator import cv_default_choice
 from jobradar.tests.test_application_prep import _job, _move, _one_german_letter, client, generator, owner, workspace  # noqa: F401 -- fixtures
 from jobradar.tests.test_application_prep_queue import tasks, timers  # noqa: F401 -- fixtures
@@ -89,6 +89,17 @@ def test_a_failed_document_row_keeps_the_model_its_own_attempt_ran_on(client, ow
     # Codex review: the job's model changing later (another document prepared with B) must not relabel the failed CV
     application_prep._save(job, owner.pk, lambda prep: prep.update(model={'provider': 'openai', 'model': 'gpt-6.1', 'effort': '', 'speed': ''}))
     assert _row(owner, 'failed')['model'] == 'anthropic|sonnet'
+
+
+def test_a_failed_document_row_names_the_model_that_actually_failed(client, owner, generator, monkeypatch, django_capture_on_commit_callbacks):
+    def generate(*_args, **_kwargs):
+        failed = cv_generator.RecoverableGenerationError('Claude failed.')
+        failed.ran = 'anthropic|opus'  # what run_structured_model sets when TASK-416's switched-to provider fails
+        raise failed
+    monkeypatch.setattr(cv_tasks, 'generate_cv_package', generate)
+    _save(owner, 'document', 'openai', 'gpt-6.1')
+    _move(client, _job(owner), 'to_apply', django_capture_on_commit_callbacks)
+    assert _row(owner, 'failed')['model'] == 'anthropic|opus'
 
 
 def test_a_failed_fit_analysis_records_the_model_that_ran_and_its_blocked_row_carries_it(owner, client, tasks, fetch, model, monkeypatch, django_capture_on_commit_callbacks):
